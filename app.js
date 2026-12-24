@@ -2,7 +2,7 @@
   'use strict';
 
   // Bump this, and version.json, with every update so More shows which one is running.
-  const APP_VERSION = '7.2.2';
+  const APP_VERSION = '7.3.0';
 
   const root = document.getElementById('app');
   const config = window.MEALZ_CONFIG || window.WEEKNIGHT_CONFIG || {};
@@ -740,6 +740,7 @@
 
   // Background updates should not wipe out a recipe form someone is typing in.
   function renderUnlessEditing() {
+    if (state.modal?.type === 'importRecipes') return;
     if (state.modal?.type === 'addRecipe' && state.modal.mode !== 'import') return;
     render();
   }
@@ -1315,14 +1316,14 @@
   function renderRecipes() {
     const recipes = filteredRecipes();
     return `
+      <section class="tile-grid recipe-actions">
+        <button type="button" class="tile" data-action="add-recipe"><span class="tile-icon">＋</span><strong>Add Recipe</strong><span>Link or manual entry</span></button>
+        <button type="button" class="tile" data-action="import-recipes"><span class="tile-icon">⇩</span><strong>Import</strong><span>Files or pasted text</span></button>
+      </section>
       <section>
         ${renderFilterBar('recipes')}
         <div class="list-head">${recipeHeadInner(recipes)}</div>
         <div class="recipe-grid">${recipeListInner(recipes)}</div>
-      </section>
-      <section class="tile-grid" style="margin-top:14px">
-        <button type="button" class="tile" data-action="add-recipe"><span class="tile-icon">＋</span><strong>Add Recipe</strong><span>Link or manual entry</span></button>
-        <label class="tile recipekeeper-file-label" for="recipekeeper-file"><span class="tile-icon">⇩</span><strong>Import</strong><span>Recipe Keeper export</span><input id="recipekeeper-file" class="visually-hidden-file" type="file" accept=".zip,.html,.htm,text/html,application/zip" /></label>
       </section>`;
   }
 
@@ -1414,6 +1415,8 @@
     if (state.modal.type === 'leftoverPrompt') return renderLeftoverPrompt();
     if (state.modal.type === 'leftovers') return renderLeftoversSheet();
     if (state.modal.type === 'groceryUpdate') return renderGroceryUpdateSheet();
+    if (state.modal.type === 'importRecipes') return renderImportRecipesSheet();
+    if (state.modal.type === 'recipeFilesPreview') return renderRecipeFilesPreview();
     if (state.modal.type === 'recipeDetail') return renderRecipeDetailModal();
     if (state.modal.type === 'addRecipe') return renderAddRecipeModal();
     if (state.modal.type === 'chooseDay') return renderChooseDayModal();
@@ -1427,6 +1430,36 @@
       <div class="modal-head"><div><h2 class="modal-title">${escapeHtml(title)}</h2>${subtitle ? `<div class="modal-subtitle">${escapeHtml(subtitle)}</div>` : ''}</div><button type="button" class="close-btn" data-action="close-modal" aria-label="${state.modalStack.length ? 'Back' : 'Close'}">${state.modalStack.length ? '‹' : '×'}</button></div>
       ${body}
     </section></div>`;
+  }
+
+  function renderImportRecipesSheet() {
+    const body = `<div class="import-recipe-panel">
+      ${state.modal.error ? `<div class="error-box">${escapeHtml(state.modal.error)}</div>` : ''}
+      <div class="tile-grid">
+        <label class="tile file-tile" for="recipe-files"><span class="tile-icon">📄</span><strong>Recipe Files</strong><span>One or more .md files</span><input id="recipe-files" class="visually-hidden-file" type="file" multiple /></label>
+        <label class="tile file-tile" for="recipekeeper-file"><span class="tile-icon">📚</span><strong>Recipe Keeper</strong><span>Its export file</span><input id="recipekeeper-file" class="visually-hidden-file" type="file" accept=".zip,.html,.htm,text/html,application/zip" /></label>
+      </div>
+      <form id="recipe-paste-form" class="import-recipe-panel">
+        <div class="form-field"><label for="recipe-paste">Or paste the recipe</label><textarea id="recipe-paste" class="textarea-input" name="text" rows="8" placeholder="Copy the whole recipe, then paste it here.">${escapeHtml(state.modal.draft || '')}</textarea></div>
+        <button class="btn btn-primary btn-wide" type="submit">Read Recipe</button>
+        <p class="form-help centered">You get to look it over before anything is saved.</p>
+      </form>
+    </div>`;
+    return modalShell('Import Recipes', 'From a file or copied text.', body);
+  }
+
+  function renderRecipeFilesPreview() {
+    const { recipes = [], skipped = [], failed = [] } = state.modal;
+    const count = `${recipes.length} ${recipes.length === 1 ? 'Recipe' : 'Recipes'}`;
+    const body = `<div class="import-recipe-panel">
+      ${recipes.length ? `<div class="import-success"><strong>✓ ${count} ready to save</strong><span>Look over the list, then save them all.</span></div>` : ''}
+      ${recipes.length ? `<div class="rk-preview-list">${recipes.map(recipe => `<div class="rk-preview-row"><div><strong>${escapeHtml(recipe.name)}</strong><span>${escapeHtml(dishTypeOf(recipe))} · ${recipe.ingredients.length} ${recipe.ingredients.length === 1 ? 'ingredient' : 'ingredients'} · ${recipe.steps.length} ${recipe.steps.length === 1 ? 'step' : 'steps'}${recipe.servings ? ` · serves ${recipe.servings}` : ''}</span></div></div>`).join('')}</div>` : ''}
+      ${skipped.length ? `<p class="list-callout">Already in Mealz, so skipped: ${escapeHtml(skipped.join(', '))}</p>` : ''}
+      ${failed.length ? `<p class="list-callout">Not included:<br />${failed.map(escapeHtml).join('<br />')}</p>` : ''}
+      ${recipes.length ? `<button type="button" class="btn btn-primary btn-wide" data-action="import-files-confirm">Save ${count}</button>` : ''}
+      <button type="button" class="btn btn-outline btn-wide" data-action="import-recipes">Choose Something Else</button>
+    </div>`;
+    return modalShell('Import Recipes', recipes.length ? 'Nothing is saved yet.' : 'Nothing new to save.', body);
   }
 
   function renderRecipeKeeperPreview() {
@@ -1704,6 +1737,7 @@
     const body = `<form id="recipe-form" class="form-grid">
       ${mode === 'edit' ? `<input type="hidden" name="recipe_id" value="${escapeHtml(editRecipe?.id || '')}" />` : ''}
       ${mode === 'review' ? `<div class="import-success full"><strong>✓ Recipe cleaned up</strong><span>Review it if you want, then save it to Mealz.${sourceHost ? ` Source: ${escapeHtml(sourceHost)}` : ''}</span></div>` : ''}
+      ${(state.modal.warnings || []).map(text => `<p class="list-callout full">${escapeHtml(text)}</p>`).join('')}
       ${mode === 'duplicate' ? '<div class="import-success full"><strong>Duplicate recipe</strong><span>Give the copy a name and make any changes before saving.</span></div>' : ''}
       <div class="form-field full"><label>Recipe name</label><input class="text-input" name="name" required placeholder="Greek lemon chicken bowls" value="${escapeHtml(imported.name || '')}" /></div>
       <div class="form-field"><label>Dish type</label><input class="text-input" name="dish_type" list="dish-type-options" placeholder="Chicken" value="${escapeHtml(dishType === 'Other' && !imported.name ? '' : dishType)}" /><datalist id="dish-type-options">${dishOptions.map(type => `<option value="${escapeHtml(type)}"></option>`).join('')}</datalist><div class="form-help">Pick one you've used before or type a new one.</div></div>
@@ -1717,7 +1751,7 @@
       <div class="form-field full"><label>Directions</label><textarea class="textarea-input" name="steps" placeholder="Start the rice.\nSlice the chicken and vegetables.\nCook until done.">${escapeHtml(stepText)}</textarea><div class="form-help">One step per line.</div></div>
       ${mode === 'review' && sourceUrl ? `<input type="hidden" name="source_url" value="${escapeHtml(sourceUrl)}" />` : `<div class="form-field full"><label>Recipe source URL (optional)</label><input class="text-input" name="source_url" type="url" placeholder="https://…" value="${escapeHtml(sourceUrl)}" /></div>`}
       <div class="form-field full"><button class="btn btn-primary btn-wide" type="submit">${mode === 'edit' ? 'Save Changes' : 'Save Recipe'}</button></div>
-      ${mode === 'review' ? '<div class="form-field full"><button class="btn btn-outline btn-wide" type="button" data-action="import-recipe-mode">Try Another Link</button></div>' : (mode === 'edit' || mode === 'duplicate' ? '' : '<div class="form-field full"><button class="btn btn-outline btn-wide" type="button" data-action="import-recipe-mode">Import From URL Instead</button></div>')}
+      ${mode === 'review' ? '<div class="form-field full"><button class="btn btn-outline btn-wide" type="button" data-action="' + (state.modal.fromText ? 'import-recipes">Import a Different One' : 'import-recipe-mode">Try Another Link') + '</button></div>' : (mode === 'edit' || mode === 'duplicate' ? '' : '<div class="form-field full"><button class="btn btn-outline btn-wide" type="button" data-action="import-recipe-mode">Import From URL Instead</button></div>')}
     </form>`;
     const modalTitle = mode === 'review' ? 'Review Recipe' : mode === 'edit' ? 'Edit Recipe' : mode === 'duplicate' ? 'Duplicate Recipe' : 'Add Recipe';
     const modalSubtitle = mode === 'review' ? 'Mealz found the useful part.' : mode === 'edit' ? 'Change the name or anything else.' : mode === 'duplicate' ? 'Start with a copy, then make it yours.' : 'Keep it simple. You can always improve it after you cook it.';
@@ -1841,6 +1875,8 @@
       if (action === 'select-plan-recipe') { if (state.modal?.type === 'recommendWeek') { state.modal = { type: 'chooseDay', recipeId: button.dataset.recipeId }; render(); } else { await selectPlanRecipe(button.dataset.recipeId, button.dataset.leftover === 'true'); } return; }
       if (action === 'import-recipekeeper-confirm') { await importRecipeKeeperConfirmed(); return; }
       if (action === 'add-recipe') { state.modal = { type: 'addRecipe' }; render(); return; }
+      if (action === 'import-recipes') { resetModals({ type: 'importRecipes' }); render(); return; }
+      if (action === 'import-files-confirm') { await importRecipeFilesConfirmed(); return; }
       if (action === 'manual-recipe') { state.modal = { type: 'addRecipe', mode: 'manual' }; render(); return; }
       if (action === 'import-recipe-mode') { state.modal = { type: 'addRecipe', mode: 'import' }; render(); return; }
       if (action === 'view-recipe') { pushModal({ type: 'recipeDetail', recipeId: button.dataset.recipeId }); render(); return; }
@@ -1899,12 +1935,98 @@
       list.innerHTML = pickListInner(picks, state.modal?.mode || 'suggested');
       return;
     }
+    if (event.target.id === 'recipe-paste' && state.modal) {
+      state.modal.draft = event.target.value;
+      return;
+    }
     if (event.target.id === 'meal-note' && state.modal) {
       state.modal.noteDraft = event.target.value;
     }
   }
 
+  // ---- Recipes from .md files or pasted text ---------------------------------
+
+  const MAX_RECIPE_FILE = 1024 * 1024;
+
+  async function readRecipeFiles(files) {
+    const found = [];
+    const failed = [];
+    for (const file of files) {
+      const kind = (String(file.name || '').toLowerCase().match(/\.([a-z0-9]+)$/) || [])[1] || '';
+      if (kind && !['md', 'markdown', 'mdown', 'txt', 'text'].includes(kind)) { failed.push(`${file.name}: Mealz reads .md and .txt files here`); continue; }
+      if (file.size > MAX_RECIPE_FILE) { failed.push(`${file.name}: too big to be a recipe`); continue; }
+      try {
+        const results = window.MealzMarkdown.parse(await file.text(), file.name);
+        if (!results.length) failed.push(`${file.name}: the file is empty`);
+        found.push(...results);
+      } catch (error) {
+        console.error(error);
+        failed.push(`${file.name}: could not be opened`);
+      }
+    }
+    showImportedRecipes(found, failed);
+  }
+
+  // One recipe opens in the review form. Several open as a list to approve.
+  function showImportedRecipes(found, failed = [], draft = '') {
+    const usable = found.filter(({ recipe }) => recipe.ingredients.length || recipe.steps.length);
+    const byName = new Map(state.recipes.map(r => [String(r.name || '').trim().toLowerCase(), r]));
+    if (found.length + failed.length === 1) {
+      if (!usable.length) {
+        const error = failed[0] || 'Mealz could not find ingredients or directions in that. It looks for sections with those names.';
+        resetModals({ type: 'importRecipes', draft, error });
+        render();
+        return;
+      }
+      const { recipe, problems } = usable[0];
+      const warnings = [];
+      if (problems.length) warnings.push(`Mealz could not find ${problems.join(' or ')}. Fill that in below before you save.`);
+      if (byName.has(recipe.name.trim().toLowerCase())) warnings.push('You already have a recipe with this name. Saving adds a second one.');
+      resetModals({ type: 'addRecipe', mode: 'review', imported: recipe, fromText: true, warnings });
+      render();
+      return;
+    }
+    const recipes = [];
+    const skipped = [];
+    const missing = [...failed];
+    found.forEach(({ recipe, problems }) => {
+      const key = recipe.name.trim().toLowerCase();
+      if (problems.length) { missing.push(`${recipe.name || 'Untitled recipe'}: could not find ${problems.join(' or ')}`); return; }
+      if (byName.has(key)) { skipped.push(recipe.name); return; }
+      byName.set(key, recipe);
+      recipes.push(recipe);
+    });
+    resetModals({ type: 'recipeFilesPreview', recipes, skipped, failed: missing });
+    render();
+  }
+
+  async function importRecipeFilesConfirmed() {
+    const recipes = state.modal?.type === 'recipeFilesPreview' ? (state.modal.recipes || []) : [];
+    if (!recipes.length) return;
+    // Clear the sheet first so a second tap cannot save the same recipes twice.
+    const preview = state.modal;
+    resetModals();
+    render();
+    try {
+      await store.saveRecipes(recipes.map(recipe => ({ ...cleanRecipePayload(recipe), tags: withDishTypeTag(recipe.tags, recipe.dish_type) })));
+    } catch (error) {
+      state.modal = preview;
+      render();
+      throw error;
+    }
+    await reloadData();
+    state.view = 'recipes';
+    render();
+    toast(`${recipes.length} ${recipes.length === 1 ? 'recipe' : 'recipes'} saved`);
+  }
+
   async function handleChange(event) {
+    if (event.target.id === 'recipe-files') {
+      const files = [...(event.target.files || [])];
+      event.target.value = '';
+      if (files.length) await readRecipeFiles(files);
+      return;
+    }
     if (event.target.id !== 'recipekeeper-file') return;
     const file = event.target.files?.[0];
     event.target.value = '';
@@ -1960,6 +2082,12 @@
       await reloadData(); render(); return;
     }
     if (event.target.id === 'recipe-import-form') { await importRecipeUrl(event.target); return; }
+    if (event.target.id === 'recipe-paste-form') {
+      const text = String(new FormData(event.target).get('text') || '');
+      if (!text.trim()) { toast('Paste a recipe first'); return; }
+      showImportedRecipes(window.MealzMarkdown.parse(text), [], text);
+      return;
+    }
     if (event.target.id === 'recipe-form') { await saveNewRecipe(event.target); return; }
   }
 

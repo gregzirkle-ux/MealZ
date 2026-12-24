@@ -4,6 +4,46 @@ A shared dinner planner and recipe keeper built for phones first.
 
 **Main loop:** Plan the week, pick a recipe, add notes, shop, cook.
 
+## V7.3: Add Recipe at the top, and recipe files
+
+### What changed
+1. **Add Recipe and Import moved to the top** of the Recipes tab, above your list. No more scrolling to the bottom.
+2. **Import opens one sheet with three choices:**
+   * **Recipe Files** takes one or more `.md` or `.txt` files.
+   * **Paste** takes a recipe copied from Claude or anywhere else.
+   * **Recipe Keeper** works the way it always has.
+3. **You always see it before it saves.** One recipe opens in the review form. Several open as a list with one Save button. Recipes already in Mealz (same name) are skipped, and anything Mealz could not read is named with the reason.
+4. **One file can hold several recipes.** Start each one with its own `#` title.
+
+### Recipe format
+Mealz is forgiving, but this layout always reads cleanly:
+
+```
+# Greek Lemon Chicken Bowls
+
+**Serves:** 4
+**Prep:** 15 min
+**Cook:** 20 min
+**Cuisine:** Greek
+**Dish type:** Chicken
+**Course:** Entree
+**Difficulty:** Easy
+
+## Ingredients
+### For the chicken
+* 1 1/2 lb chicken thighs, boneless
+* 2 tbsp olive oil
+
+## Directions
+1. Sear the chicken.
+2. Build the bowls.
+
+## Notes
+* Keeps 3 days.
+```
+
+Only the title, Ingredients and Directions are needed. No database changes in 7.3.
+
 ## V7.2.2: Build, Add New Meals and Rebuild
 
 The grocery list now knows which dinners it already covers, so you can plan a few days, build, plan a few more, and choose how to bring the list up to date.
@@ -19,10 +59,10 @@ The grocery list now knows which dinners it already covers, so you can plan a fe
 6. **Add Note to List.** The button under a dinner's notes used to say Send to Grocery. It only ever sent the note text, so it is renamed to say that. It still needs a note typed in.
 7. **Small fix.** An item with both a weight and a volume (say 1 lb plus 2 cups) could show part of its amount twice. Fixed.
 
-### Installing 7.2.2
+### Installing 7.2.2 (went live together with 7.3)
 1. In Supabase, SQL Editor, run `supabase-v7-grocery-builds.sql` once. It only adds one table, `grocery_builds`. Safe to run twice.
 2. Deploy the changed files: `app.js`, `styles.css`, `lib/units.js`, `version.json`, `README.md`, `CLAUDE.md`, plus the new `supabase-v7-grocery-builds.sql`.
-3. In Mealz, More, tap Check for Update. It should show 7.2.2.
+3. In Mealz, More, tap Check for Update. It should show 7.3.0.
 4. A week that already has a list from before this update shows Build Grocery List once. Tap it and that week starts tracking.
 
 If the app files go live before the SQL is run, nothing breaks. Mealz works the old way (one Build button that remakes the whole list) until the table exists.
@@ -175,7 +215,7 @@ Recipes are grouped and filterable by dish/protein type, including defaults such
 When adding or editing a recipe, Mealz prompts for **Dish type**. The field remembers types already used in your recipe collection. You can select an existing one or simply type a new one.
 
 ### Recipe Keeper bulk import
-The Recipes screen now has **Import Recipe Keeper**.
+The Recipes screen has **Import**, then **Recipe Keeper**.
 
 Mealz accepts either:
 
@@ -235,7 +275,7 @@ After V4 is deployed:
 1. Open Recipe Keeper.
 2. Use its backup/import-export area to export your recipes as the Recipe Keeper `.zip` file.
 3. Open **Mealz → Recipes**.
-4. Tap **Import Recipe Keeper**.
+4. Tap **Import**, then **Recipe Keeper**.
 5. Choose the exported `.zip`.
 6. Mealz shows a preview and tells you how many recipes are ready to import.
 7. Tap **Import Recipes**.

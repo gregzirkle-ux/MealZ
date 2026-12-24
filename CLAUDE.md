@@ -21,7 +21,7 @@ Read this first. It carries everything decided in the planning chat (Nov 7, 2026
 
 ## Stack and deploy
 
-* Plain HTML, CSS and JavaScript. No framework, no build step. `index.html` loads `supabase-js` and JSZip from jsDelivr, then `config.js`, `lib/recipekeeper-client.js`, `app.js`.
+* Plain HTML, CSS and JavaScript. No framework, no build step. `index.html` loads `supabase-js` and JSZip from jsDelivr, then `config.js`, `lib/recipekeeper-client.js`, `lib/markdown-recipe.js`, `lib/units.js`, `app.js`.
 * `app.js` is one IIFE (about 1,720 lines): state, LocalStore (demo mode), SupabaseStore, render functions, one click handler keyed on `data-action`.
 * Vercel project `meal-z` (team `team_pgOZRHnyRQJqKt1f7CoawFOn`, project `prj_wBWvzYOK9fH5AK03cpFoRSxGsVJe`). Production: https://meal-z.vercel.app. Pushing to `main` on github.com/gregzirkle-ux/MealZ deploys automatically.
 * Vercel functions live in `api/` (CommonJS, Node 24): `import-recipe.js` (website recipe import), `keep-alive.js` (daily ping).
@@ -49,13 +49,19 @@ Read this first. It carries everything decided in the planning chat (Nov 7, 2026
 * App: SupabaseStore takes the member and stamps `household_id` on inserts; realtime filters on `household_id`; More shows who is signed in and the household; the meal sheet shows "Planned by".
 * Deferred from Phase 1: splitting `app.js` into a few modules. Do it when convenient, with no behavior change.
 
-### 7.2.2: Build, Add New Meals and Rebuild (built Dec 20, 2026, waiting on Greg's approval to go live)
+### 7.2.2: Build, Add New Meals and Rebuild (built Dec 20, 2026, released with 7.3.0 on Dec 24)
 * Greg's ask: a clear Build button once planning is done, plus the choice to Add or Rebuild after planning more dinners.
 * New table `grocery_builds` (primary key `household_id, week_start`; `meals` jsonb is a list of `{ date, recipe_id, servings }` for the cook nights already on that week's list). SQL: `supabase-v7-grocery-builds.sql`. RLS is `household_id = current_household_id()`, same as the other tables. In the realtime publication.
 * App: `listStatus(start)` compares the plan with the build row and returns fresh, changed and removed cook nights. `groceryListTile()` draws the Build or Update tile on Week and Grocery. `addNewMealsToList()` adds only fresh nights and bumps amounts on matching auto items with `MealzUnits.combineMeasures`. `buildGroceryListForWeek()` is the Rebuild and saves the build row.
 * If `grocery_builds` does not exist yet, `state.buildsTracked` is false and the app behaves as before.
 * Decisions Greg made: Add bumps the amount on an existing line (and unchecks it). Rebuild keeps manual items and check marks. The note button was renamed Add Note to List.
 * Not done on purpose: Add does not handle a dinner whose servings changed after it was listed. That shows as "plan changed" and needs Rebuild.
+
+### 7.3.0: tiles on top and recipe files (Dec 24, 2026)
+* Greg's ask: Add Recipe at the top of the Recipes tab, and `.md` import so Claude can help him develop recipes. He chose two tiles at the top, Recipes tab only (the Plan a Day sheet stays as is), and one file, several files, and paste.
+* `lib/markdown-recipe.js` exposes `MealzMarkdown.parse(text, fileName)` and returns `[{ recipe, problems }]`. It runs in the browser with no AI call. The usual ingredient conversion runs after saving.
+* App: `renderImportRecipesSheet()`, `readRecipeFiles()`, `showImportedRecipes()`, `renderRecipeFilesPreview()`, `importRecipeFilesConfirmed()`. One recipe goes to the review form, several go to a list. The file picker has no `accept` on purpose, because iPhone can gray out `.md` files.
+* When writing a recipe for Greg to import, follow the Recipe format section in README.md.
 
 ## Current data shapes
 
