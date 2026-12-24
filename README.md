@@ -4,6 +4,69 @@ A shared dinner planner and recipe keeper built for phones first.
 
 **Main loop:** Plan the week, pick a recipe, add notes, shop, cook.
 
+## V7.3: Add Recipe at the top, and recipe files
+
+### What changed
+1. **Add Recipe and Import moved to the top** of the Recipes tab, above your list. No more scrolling to the bottom.
+2. **Import opens one sheet with three choices:**
+   * **Recipe Files** takes one or more `.md` or `.txt` files.
+   * **Paste** takes a recipe copied from Claude or anywhere else.
+   * **Recipe Keeper** works the way it always has.
+3. **You always see it before it saves.** One recipe opens in the review form. Several open as a list with one Save button. Recipes already in Mealz (same name) are skipped, and anything Mealz could not read is named with the reason.
+4. **One file can hold several recipes.** Start each one with its own `#` title.
+
+### Recipe format
+Mealz is forgiving, but this layout always reads cleanly:
+
+```
+# Greek Lemon Chicken Bowls
+
+**Serves:** 4
+**Prep:** 15 min
+**Cook:** 20 min
+**Cuisine:** Greek
+**Dish type:** Chicken
+**Course:** Entree
+**Difficulty:** Easy
+
+## Ingredients
+### For the chicken
+* 1 1/2 lb chicken thighs, boneless
+* 2 tbsp olive oil
+
+## Directions
+1. Sear the chicken.
+2. Build the bowls.
+
+## Notes
+* Keeps 3 days.
+```
+
+Only the title, Ingredients and Directions are needed. No database changes in 7.3.
+
+## V7.2.2: Build, Add New Meals and Rebuild
+
+The grocery list now knows which dinners it already covers, so you can plan a few days, build, plan a few more, and choose how to bring the list up to date.
+
+### What changed
+1. **One clear button.** The Week screen tile reads **Build Grocery List** until this week has a list. It works for 1 dinner or 7.
+2. **Update Grocery List.** Once a list exists, the same tile reads Update Grocery List and opens two choices:
+   * **Add New Meals** brings in only the dinners planned since the last build. The rest of the list stays as it is, including check marks and anything you deleted because you have it at home. If a new dinner needs more of something already on the list, the amount goes up on the same line and it comes back unchecked.
+   * **Rebuild** remakes the list from every dinner planned that week. Items you deleted come back. Manual items and check marks stay.
+3. **The app tells you when the list is behind.** The tile turns orange and says how many dinners are not on the list. The Grocery tab at the bottom shows an orange dot. If a dinner that is already on the list was swapped, cleared or had its servings changed, the tile says the plan changed and the Update sheet names the days. Add New Meals does not fix those. Rebuild does.
+4. **Same tile on the Grocery tab.** Build List or Update List replaces the old Rebuild tile there.
+5. **Clear All** empties the week's list and sets the tile back to Build.
+6. **Add Note to List.** The button under a dinner's notes used to say Send to Grocery. It only ever sent the note text, so it is renamed to say that. It still needs a note typed in.
+7. **Small fix.** An item with both a weight and a volume (say 1 lb plus 2 cups) could show part of its amount twice. Fixed.
+
+### Installing 7.2.2 (went live together with 7.3)
+1. In Supabase, SQL Editor, run `supabase-v7-grocery-builds.sql` once. It only adds one table, `grocery_builds`. Safe to run twice.
+2. Deploy the changed files: `app.js`, `styles.css`, `lib/units.js`, `version.json`, `README.md`, `CLAUDE.md`, plus the new `supabase-v7-grocery-builds.sql`.
+3. In Mealz, More, tap Check for Update. It should show 7.3.0.
+4. A week that already has a list from before this update shows Build Grocery List once. Tap it and that week starts tracking.
+
+If the app files go live before the SQL is run, nothing breaks. Mealz works the old way (one Build button that remakes the whole list) until the table exists.
+
 ## V7 Phase 2: Structured recipes, servings and leftovers
 
 Mealz now understands what is in each recipe, cooks at least 4 servings, plans leftovers, and adds up the grocery list for real.
@@ -152,7 +215,7 @@ Recipes are grouped and filterable by dish/protein type, including defaults such
 When adding or editing a recipe, Mealz prompts for **Dish type**. The field remembers types already used in your recipe collection. You can select an existing one or simply type a new one.
 
 ### Recipe Keeper bulk import
-The Recipes screen now has **Import Recipe Keeper**.
+The Recipes screen has **Import**, then **Recipe Keeper**.
 
 Mealz accepts either:
 
@@ -212,7 +275,7 @@ After V4 is deployed:
 1. Open Recipe Keeper.
 2. Use its backup/import-export area to export your recipes as the Recipe Keeper `.zip` file.
 3. Open **Mealz → Recipes**.
-4. Tap **Import Recipe Keeper**.
+4. Tap **Import**, then **Recipe Keeper**.
 5. Choose the exported `.zip`.
 6. Mealz shows a preview and tells you how many recipes are ready to import.
 7. Tap **Import Recipes**.

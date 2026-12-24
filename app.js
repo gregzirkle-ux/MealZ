@@ -2,7 +2,7 @@
   'use strict';
 
   // Bump this, and version.json, with every update so More shows which one is running.
-  const APP_VERSION = '7.2.1';
+  const APP_VERSION = '7.3.0';
 
   const root = document.getElementById('app');
   const config = window.MEALZ_CONFIG || window.WEEKNIGHT_CONFIG || {};
@@ -24,6 +24,9 @@
     recipes: [],
     meals: [],
     groceries: [],
+    // One row per week: which cook nights are already on that week's grocery list.
+    builds: [],
+    buildsTracked: true,
     user: null,
     member: null,
     members: [],
@@ -363,6 +366,7 @@
         recipes: this.read('recipes'),
         meals: this.read('meals'),
         groceries: this.read('groceries'),
+        builds: this.read('builds'),
         ingredientLines: this.read('ingredients')
       };
     }
@@ -441,8 +445,18 @@
     async clearWeek(start) {
       this.write('groceries', this.read('groceries').filter(g => g.week_start !== start));
     }
+    async addGroceries(rows) {
+      this.write('groceries', [...this.read('groceries'), ...rows.map(g => ({ ...g, id: uid() }))]);
+    }
+    async saveBuild(start, meals) {
+      const kept = this.read('builds').filter(b => b.week_start !== start);
+      this.write('builds', [...kept, { week_start: start, meals, updated_at: new Date().toISOString() }]);
+    }
+    async deleteBuild(start) {
+      this.write('builds', this.read('builds').filter(b => b.week_start !== start));
+    }
     async reset() {
-      ['recipes', 'meals', 'groceries', 'ingredients'].forEach(k => localStorage.removeItem(this.prefix + k));
+      ['recipes', 'meals', 'groceries', 'builds', 'ingredients'].forEach(k => localStorage.removeItem(this.prefix + k));
       await this.initialize();
     }
   }
@@ -466,15 +480,39 @@
       }
     }
     async loadAll() {
-      const [recipesRes, mealsRes, groceriesRes, ingredientLines] = await Promise.all([
+      const [recipesRes, mealsRes, groceriesRes, ingredientLines, builds] = await Promise.all([
         this.client.from('recipes').select('*').order('created_at', { ascending: true }),
         this.client.from('weekly_meals').select('*').order('meal_date', { ascending: true }),
         this.client.from('grocery_items').select('*').order('created_at', { ascending: true }),
-        this.loadIngredientLines()
+        this.loadIngredientLines(),
+        this.loadBuilds()
       ]);
       const error = recipesRes.error || mealsRes.error || groceriesRes.error;
       if (error) throw error;
-      return { recipes: recipesRes.data, meals: mealsRes.data, groceries: groceriesRes.data, ingredientLines };
+      return { recipes: recipesRes.data, meals: mealsRes.data, groceries: groceriesRes.data, ingredientLines, builds };
+    }
+    // Returns null before supabase-v7-grocery-builds.sql is run. The app then
+    // works the old way: one Build button that remakes the whole list.
+    async loadBuilds() {
+      const { data, error } = await this.client.from('grocery_builds').select('week_start,meals,updated_at');
+      if (error) {
+        if (/grocery_builds/i.test(error.message || '')) return null;
+        throw error;
+      }
+      return data || [];
+    }
+    async saveBuild(start, meals) {
+      const { error } = await this.client.from('grocery_builds')
+        .upsert({ household_id: this.householdId, week_start: start, meals }, { onConflict: 'household_id,week_start' });
+      if (error) throw error;
+    }
+    async deleteBuild(start) {
+      const { error } = await this.client.from('grocery_builds').delete().eq('week_start', start);
+      if (error) throw error;
+    }
+    async addGroceries(rows) {
+      const { error } = await this.client.from('grocery_items').insert(rows.map(g => this.own(g)));
+      if (error) throw error;
     }
     // Supabase returns at most 1,000 rows per request, so read the lines in pages.
     async loadIngredientLines() {
@@ -679,7 +717,12 @@
 
   function startRealtime(householdId) {
     if (!sb || realtimeChannel) return;
-    realtimeChannel = sb.channel(`mealz-${householdId}`)
+    let channel = sb.channel(`mealz-${householdId}`);
+    // Only listen for list builds once that table exists, so an older database still syncs.
+    if (state.buildsTracked) {
+      channel = channel.on('postgres_changes', { event: '*', schema: 'public', table: 'grocery_builds', filter: `household_id=eq.${householdId}` }, scheduleReload);
+    }
+    realtimeChannel = channel
       .on('postgres_changes', { event: '*', schema: 'public', table: 'recipes', filter: `household_id=eq.${householdId}` }, scheduleReload)
       .on('postgres_changes', { event: '*', schema: 'public', table: 'weekly_meals', filter: `household_id=eq.${householdId}` }, scheduleReload)
       .on('postgres_changes', { event: '*', schema: 'public', table: 'grocery_items', filter: `household_id=eq.${householdId}` }, scheduleReload)
@@ -697,6 +740,7 @@
 
   // Background updates should not wipe out a recipe form someone is typing in.
   function renderUnlessEditing() {
+    if (state.modal?.type === 'importRecipes') return;
     if (state.modal?.type === 'addRecipe' && state.modal.mode !== 'import') return;
     render();
   }
@@ -707,6 +751,8 @@
     state.recipes = data.recipes || [];
     state.meals = data.meals || [];
     state.groceries = data.groceries || [];
+    state.builds = data.builds || [];
+    state.buildsTracked = data.builds != null;
     state.ingredientLines = data.ingredientLines || [];
     if (sb && state.member) {
       const { data: members } = await sb.from('household_members').select('household_id,user_id,display_name,email');
@@ -1031,10 +1077,12 @@
     const items = [
       ['week', '📅', 'Week'], ['recipes', '🍽', 'Recipes'], ['grocery', '🛒', 'Grocery'], ['more', '•••', 'More']
     ];
+    // A dot on Grocery when this week's list is behind the plan.
+    const dot = listIsBehind(weekKey()) ? '<i class="nav-dot" role="img" aria-label="Grocery list needs an update"></i>' : '';
     return `<nav class="bottom-nav" aria-label="Main navigation">
       ${items.map(([key, icon, label]) => `
         <button type="button" class="nav-btn ${state.view === key ? 'active' : ''}" data-action="nav" data-view="${key}">
-          <span class="nav-icon">${icon}</span><span>${label}</span>
+          <span class="nav-icon">${icon}${key === 'grocery' ? dot : ''}</span><span>${label}</span>
         </button>`).join('')}
     </nav>`;
   }
@@ -1168,7 +1216,7 @@
         </div>
       </section>
       <section class="tile-grid">
-        <button type="button" class="tile" data-action="build-grocery"><span class="tile-icon">🛒</span><strong>Grocery List</strong><span>Build from this week</span></button>
+        ${groceryListTile('Build Grocery List', 'Update Grocery List')}
         <button type="button" class="tile" data-action="recommend-week"><span class="tile-icon">✨</span><strong>Help Me Pick</strong><span>Suggestions for the week</span></button>
       </section>`;
   }
@@ -1268,14 +1316,14 @@
   function renderRecipes() {
     const recipes = filteredRecipes();
     return `
+      <section class="tile-grid recipe-actions">
+        <button type="button" class="tile" data-action="add-recipe"><span class="tile-icon">＋</span><strong>Add Recipe</strong><span>Link or manual entry</span></button>
+        <button type="button" class="tile" data-action="import-recipes"><span class="tile-icon">⇩</span><strong>Import</strong><span>Files or pasted text</span></button>
+      </section>
       <section>
         ${renderFilterBar('recipes')}
         <div class="list-head">${recipeHeadInner(recipes)}</div>
         <div class="recipe-grid">${recipeListInner(recipes)}</div>
-      </section>
-      <section class="tile-grid" style="margin-top:14px">
-        <button type="button" class="tile" data-action="add-recipe"><span class="tile-icon">＋</span><strong>Add Recipe</strong><span>Link or manual entry</span></button>
-        <label class="tile recipekeeper-file-label" for="recipekeeper-file"><span class="tile-icon">⇩</span><strong>Import</strong><span>Recipe Keeper export</span><input id="recipekeeper-file" class="visually-hidden-file" type="file" accept=".zip,.html,.htm,text/html,application/zip" /></label>
       </section>`;
   }
 
@@ -1299,14 +1347,14 @@
         <button class="btn btn-primary" type="submit">Add</button>
       </form>
       <div class="tile-grid" style="margin-top:12px">
-        <button type="button" class="tile" data-action="build-grocery"><span class="tile-icon">🔄</span><strong>Rebuild</strong><span>From this week's meals</span></button>
+        ${groceryListTile('Build List', 'Update List')}
         <button type="button" class="tile" data-action="toggle-hide-checked"><span class="tile-icon">${state.hideChecked ? '👁' : '🙈'}</span><strong>${state.hideChecked ? 'Show Checked' : 'Hide Checked'}</strong><span>${state.hideChecked ? 'Bring them back' : 'While you shop'}</span></button>
         <button type="button" class="tile" data-action="clear-checked" ${items.some(i => i.checked) ? '' : 'disabled'}><span class="tile-icon">✓</span><strong>Clear Checked</strong><span>Remove what you got</span></button>
         <button type="button" class="tile tile-danger" data-action="clear-all-groceries" ${items.length ? '' : 'disabled'}><span class="tile-icon">🗑</span><strong>Clear All</strong><span>Empty the whole list</span></button>
       </div>
     </section>
     <section class="panel">
-      ${visible.length ? categories.map(cat => renderGroceryCategory(cat, visible.filter(i => (i.category || 'Other') === cat))).join('') : '<div class="empty-state"><strong>Nothing to show.</strong>Plan meals, then tap Grocery List on the plan screen. You can also add anything manually.</div>'}
+      ${visible.length ? categories.map(cat => renderGroceryCategory(cat, visible.filter(i => (i.category || 'Other') === cat))).join('') : '<div class="empty-state"><strong>Nothing to show.</strong>Plan dinners, then tap Build Grocery List on the Week screen. You can also add anything manually.</div>'}
     </section>`;
   }
 
@@ -1366,6 +1414,9 @@
     if (state.modal.type === 'filter') return renderFilterSheet();
     if (state.modal.type === 'leftoverPrompt') return renderLeftoverPrompt();
     if (state.modal.type === 'leftovers') return renderLeftoversSheet();
+    if (state.modal.type === 'groceryUpdate') return renderGroceryUpdateSheet();
+    if (state.modal.type === 'importRecipes') return renderImportRecipesSheet();
+    if (state.modal.type === 'recipeFilesPreview') return renderRecipeFilesPreview();
     if (state.modal.type === 'recipeDetail') return renderRecipeDetailModal();
     if (state.modal.type === 'addRecipe') return renderAddRecipeModal();
     if (state.modal.type === 'chooseDay') return renderChooseDayModal();
@@ -1379,6 +1430,36 @@
       <div class="modal-head"><div><h2 class="modal-title">${escapeHtml(title)}</h2>${subtitle ? `<div class="modal-subtitle">${escapeHtml(subtitle)}</div>` : ''}</div><button type="button" class="close-btn" data-action="close-modal" aria-label="${state.modalStack.length ? 'Back' : 'Close'}">${state.modalStack.length ? '‹' : '×'}</button></div>
       ${body}
     </section></div>`;
+  }
+
+  function renderImportRecipesSheet() {
+    const body = `<div class="import-recipe-panel">
+      ${state.modal.error ? `<div class="error-box">${escapeHtml(state.modal.error)}</div>` : ''}
+      <div class="tile-grid">
+        <label class="tile file-tile" for="recipe-files"><span class="tile-icon">📄</span><strong>Recipe Files</strong><span>One or more .md files</span><input id="recipe-files" class="visually-hidden-file" type="file" multiple /></label>
+        <label class="tile file-tile" for="recipekeeper-file"><span class="tile-icon">📚</span><strong>Recipe Keeper</strong><span>Its export file</span><input id="recipekeeper-file" class="visually-hidden-file" type="file" accept=".zip,.html,.htm,text/html,application/zip" /></label>
+      </div>
+      <form id="recipe-paste-form" class="import-recipe-panel">
+        <div class="form-field"><label for="recipe-paste">Or paste the recipe</label><textarea id="recipe-paste" class="textarea-input" name="text" rows="8" placeholder="Copy the whole recipe, then paste it here.">${escapeHtml(state.modal.draft || '')}</textarea></div>
+        <button class="btn btn-primary btn-wide" type="submit">Read Recipe</button>
+        <p class="form-help centered">You get to look it over before anything is saved.</p>
+      </form>
+    </div>`;
+    return modalShell('Import Recipes', 'From a file or copied text.', body);
+  }
+
+  function renderRecipeFilesPreview() {
+    const { recipes = [], skipped = [], failed = [] } = state.modal;
+    const count = `${recipes.length} ${recipes.length === 1 ? 'Recipe' : 'Recipes'}`;
+    const body = `<div class="import-recipe-panel">
+      ${recipes.length ? `<div class="import-success"><strong>✓ ${count} ready to save</strong><span>Look over the list, then save them all.</span></div>` : ''}
+      ${recipes.length ? `<div class="rk-preview-list">${recipes.map(recipe => `<div class="rk-preview-row"><div><strong>${escapeHtml(recipe.name)}</strong><span>${escapeHtml(dishTypeOf(recipe))} · ${recipe.ingredients.length} ${recipe.ingredients.length === 1 ? 'ingredient' : 'ingredients'} · ${recipe.steps.length} ${recipe.steps.length === 1 ? 'step' : 'steps'}${recipe.servings ? ` · serves ${recipe.servings}` : ''}</span></div></div>`).join('')}</div>` : ''}
+      ${skipped.length ? `<p class="list-callout">Already in Mealz, so skipped: ${escapeHtml(skipped.join(', '))}</p>` : ''}
+      ${failed.length ? `<p class="list-callout">Not included:<br />${failed.map(escapeHtml).join('<br />')}</p>` : ''}
+      ${recipes.length ? `<button type="button" class="btn btn-primary btn-wide" data-action="import-files-confirm">Save ${count}</button>` : ''}
+      <button type="button" class="btn btn-outline btn-wide" data-action="import-recipes">Choose Something Else</button>
+    </div>`;
+    return modalShell('Import Recipes', recipes.length ? 'Nothing is saved yet.' : 'Nothing new to save.', body);
   }
 
   function renderRecipeKeeperPreview() {
@@ -1506,7 +1587,7 @@
           <textarea id="meal-note" class="textarea-input" placeholder="Potatoes as a side. Red and yellow bell peppers. Start it early.">${escapeHtml(noteValue)}</textarea>
           <div class="note-actions">
             <button type="button" class="btn btn-primary" data-action="save-note">Save Note</button>
-            <button type="button" class="btn btn-outline" data-action="note-to-grocery">Send to Grocery</button>
+            <button type="button" class="btn btn-outline" data-action="note-to-grocery">Add Note to List</button>
           </div>
         </div>
       </div>
@@ -1656,6 +1737,7 @@
     const body = `<form id="recipe-form" class="form-grid">
       ${mode === 'edit' ? `<input type="hidden" name="recipe_id" value="${escapeHtml(editRecipe?.id || '')}" />` : ''}
       ${mode === 'review' ? `<div class="import-success full"><strong>✓ Recipe cleaned up</strong><span>Review it if you want, then save it to Mealz.${sourceHost ? ` Source: ${escapeHtml(sourceHost)}` : ''}</span></div>` : ''}
+      ${(state.modal.warnings || []).map(text => `<p class="list-callout full">${escapeHtml(text)}</p>`).join('')}
       ${mode === 'duplicate' ? '<div class="import-success full"><strong>Duplicate recipe</strong><span>Give the copy a name and make any changes before saving.</span></div>' : ''}
       <div class="form-field full"><label>Recipe name</label><input class="text-input" name="name" required placeholder="Greek lemon chicken bowls" value="${escapeHtml(imported.name || '')}" /></div>
       <div class="form-field"><label>Dish type</label><input class="text-input" name="dish_type" list="dish-type-options" placeholder="Chicken" value="${escapeHtml(dishType === 'Other' && !imported.name ? '' : dishType)}" /><datalist id="dish-type-options">${dishOptions.map(type => `<option value="${escapeHtml(type)}"></option>`).join('')}</datalist><div class="form-help">Pick one you've used before or type a new one.</div></div>
@@ -1669,7 +1751,7 @@
       <div class="form-field full"><label>Directions</label><textarea class="textarea-input" name="steps" placeholder="Start the rice.\nSlice the chicken and vegetables.\nCook until done.">${escapeHtml(stepText)}</textarea><div class="form-help">One step per line.</div></div>
       ${mode === 'review' && sourceUrl ? `<input type="hidden" name="source_url" value="${escapeHtml(sourceUrl)}" />` : `<div class="form-field full"><label>Recipe source URL (optional)</label><input class="text-input" name="source_url" type="url" placeholder="https://…" value="${escapeHtml(sourceUrl)}" /></div>`}
       <div class="form-field full"><button class="btn btn-primary btn-wide" type="submit">${mode === 'edit' ? 'Save Changes' : 'Save Recipe'}</button></div>
-      ${mode === 'review' ? '<div class="form-field full"><button class="btn btn-outline btn-wide" type="button" data-action="import-recipe-mode">Try Another Link</button></div>' : (mode === 'edit' || mode === 'duplicate' ? '' : '<div class="form-field full"><button class="btn btn-outline btn-wide" type="button" data-action="import-recipe-mode">Import From URL Instead</button></div>')}
+      ${mode === 'review' ? '<div class="form-field full"><button class="btn btn-outline btn-wide" type="button" data-action="' + (state.modal.fromText ? 'import-recipes">Import a Different One' : 'import-recipe-mode">Try Another Link') + '</button></div>' : (mode === 'edit' || mode === 'duplicate' ? '' : '<div class="form-field full"><button class="btn btn-outline btn-wide" type="button" data-action="import-recipe-mode">Import From URL Instead</button></div>')}
     </form>`;
     const modalTitle = mode === 'review' ? 'Review Recipe' : mode === 'edit' ? 'Edit Recipe' : mode === 'duplicate' ? 'Duplicate Recipe' : 'Add Recipe';
     const modalSubtitle = mode === 'review' ? 'Mealz found the useful part.' : mode === 'edit' ? 'Change the name or anything else.' : mode === 'duplicate' ? 'Start with a copy, then make it yours.' : 'Keep it simple. You can always improve it after you cook it.';
@@ -1793,6 +1875,8 @@
       if (action === 'select-plan-recipe') { if (state.modal?.type === 'recommendWeek') { state.modal = { type: 'chooseDay', recipeId: button.dataset.recipeId }; render(); } else { await selectPlanRecipe(button.dataset.recipeId, button.dataset.leftover === 'true'); } return; }
       if (action === 'import-recipekeeper-confirm') { await importRecipeKeeperConfirmed(); return; }
       if (action === 'add-recipe') { state.modal = { type: 'addRecipe' }; render(); return; }
+      if (action === 'import-recipes') { resetModals({ type: 'importRecipes' }); render(); return; }
+      if (action === 'import-files-confirm') { await importRecipeFilesConfirmed(); return; }
       if (action === 'manual-recipe') { state.modal = { type: 'addRecipe', mode: 'manual' }; render(); return; }
       if (action === 'import-recipe-mode') { state.modal = { type: 'addRecipe', mode: 'import' }; render(); return; }
       if (action === 'view-recipe') { pushModal({ type: 'recipeDetail', recipeId: button.dataset.recipeId }); render(); return; }
@@ -1802,7 +1886,9 @@
       if (action === 'plan-recipe') { state.modal = { type: 'chooseDay', recipeId: button.dataset.recipeId }; render(); return; }
       if (action === 'choose-day-for-recipe') { await planRecipeOnDate(state.modal.recipeId, button.dataset.date, true); return; }
       if (action === 'toggle-favorite') { await toggleFavorite(button.dataset.recipeId); return; }
-      if (action === 'build-grocery') { await buildGroceryList(); state.view = 'grocery'; resetModals(); render(); toast('Grocery list updated'); return; }
+      if (action === 'grocery-update') { await openGroceryUpdate(); return; }
+      if (action === 'grocery-add-new') { await addNewMealsToList(); return; }
+      if (action === 'grocery-rebuild') { await rebuildGroceryList('Grocery list rebuilt'); return; }
       if (action === 'clear-checked') { await store.clearChecked(weekKey()); await reloadData(); render(); return; }
       if (action === 'delete-grocery') { await store.deleteGrocery(button.dataset.id); await reloadData(); render(); return; }
       if (action === 'toggle-grocery' && button.matches('input')) { await toggleGrocery(button.dataset.id, button.checked); return; }
@@ -1849,12 +1935,98 @@
       list.innerHTML = pickListInner(picks, state.modal?.mode || 'suggested');
       return;
     }
+    if (event.target.id === 'recipe-paste' && state.modal) {
+      state.modal.draft = event.target.value;
+      return;
+    }
     if (event.target.id === 'meal-note' && state.modal) {
       state.modal.noteDraft = event.target.value;
     }
   }
 
+  // ---- Recipes from .md files or pasted text ---------------------------------
+
+  const MAX_RECIPE_FILE = 1024 * 1024;
+
+  async function readRecipeFiles(files) {
+    const found = [];
+    const failed = [];
+    for (const file of files) {
+      const kind = (String(file.name || '').toLowerCase().match(/\.([a-z0-9]+)$/) || [])[1] || '';
+      if (kind && !['md', 'markdown', 'mdown', 'txt', 'text'].includes(kind)) { failed.push(`${file.name}: Mealz reads .md and .txt files here`); continue; }
+      if (file.size > MAX_RECIPE_FILE) { failed.push(`${file.name}: too big to be a recipe`); continue; }
+      try {
+        const results = window.MealzMarkdown.parse(await file.text(), file.name);
+        if (!results.length) failed.push(`${file.name}: the file is empty`);
+        found.push(...results);
+      } catch (error) {
+        console.error(error);
+        failed.push(`${file.name}: could not be opened`);
+      }
+    }
+    showImportedRecipes(found, failed);
+  }
+
+  // One recipe opens in the review form. Several open as a list to approve.
+  function showImportedRecipes(found, failed = [], draft = '') {
+    const usable = found.filter(({ recipe }) => recipe.ingredients.length || recipe.steps.length);
+    const byName = new Map(state.recipes.map(r => [String(r.name || '').trim().toLowerCase(), r]));
+    if (found.length + failed.length === 1) {
+      if (!usable.length) {
+        const error = failed[0] || 'Mealz could not find ingredients or directions in that. It looks for sections with those names.';
+        resetModals({ type: 'importRecipes', draft, error });
+        render();
+        return;
+      }
+      const { recipe, problems } = usable[0];
+      const warnings = [];
+      if (problems.length) warnings.push(`Mealz could not find ${problems.join(' or ')}. Fill that in below before you save.`);
+      if (byName.has(recipe.name.trim().toLowerCase())) warnings.push('You already have a recipe with this name. Saving adds a second one.');
+      resetModals({ type: 'addRecipe', mode: 'review', imported: recipe, fromText: true, warnings });
+      render();
+      return;
+    }
+    const recipes = [];
+    const skipped = [];
+    const missing = [...failed];
+    found.forEach(({ recipe, problems }) => {
+      const key = recipe.name.trim().toLowerCase();
+      if (problems.length) { missing.push(`${recipe.name || 'Untitled recipe'}: could not find ${problems.join(' or ')}`); return; }
+      if (byName.has(key)) { skipped.push(recipe.name); return; }
+      byName.set(key, recipe);
+      recipes.push(recipe);
+    });
+    resetModals({ type: 'recipeFilesPreview', recipes, skipped, failed: missing });
+    render();
+  }
+
+  async function importRecipeFilesConfirmed() {
+    const recipes = state.modal?.type === 'recipeFilesPreview' ? (state.modal.recipes || []) : [];
+    if (!recipes.length) return;
+    // Clear the sheet first so a second tap cannot save the same recipes twice.
+    const preview = state.modal;
+    resetModals();
+    render();
+    try {
+      await store.saveRecipes(recipes.map(recipe => ({ ...cleanRecipePayload(recipe), tags: withDishTypeTag(recipe.tags, recipe.dish_type) })));
+    } catch (error) {
+      state.modal = preview;
+      render();
+      throw error;
+    }
+    await reloadData();
+    state.view = 'recipes';
+    render();
+    toast(`${recipes.length} ${recipes.length === 1 ? 'recipe' : 'recipes'} saved`);
+  }
+
   async function handleChange(event) {
+    if (event.target.id === 'recipe-files') {
+      const files = [...(event.target.files || [])];
+      event.target.value = '';
+      if (files.length) await readRecipeFiles(files);
+      return;
+    }
     if (event.target.id !== 'recipekeeper-file') return;
     const file = event.target.files?.[0];
     event.target.value = '';
@@ -1910,6 +2082,12 @@
       await reloadData(); render(); return;
     }
     if (event.target.id === 'recipe-import-form') { await importRecipeUrl(event.target); return; }
+    if (event.target.id === 'recipe-paste-form') {
+      const text = String(new FormData(event.target).get('text') || '');
+      if (!text.trim()) { toast('Paste a recipe first'); return; }
+      showImportedRecipes(window.MealzMarkdown.parse(text), [], text);
+      return;
+    }
     if (event.target.id === 'recipe-form') { await saveNewRecipe(event.target); return; }
   }
 
@@ -2087,7 +2265,7 @@
     });
     await reloadData();
     render();
-    toast('Added to the grocery list');
+    toast('Note added to the grocery list');
   }
 
   async function toggleFavorite(recipeId) {
@@ -2194,7 +2372,7 @@
     const weeks = affectedWeekStarts(recipeId);
     await store.deleteRecipe(recipeId);
     await reloadData();
-    for (const weekStart of weeks) await buildGroceryListForWeek(weekStart);
+    for (const weekStart of weeks) await buildGroceryListForWeek(weekStart, { track: Boolean(buildFor(weekStart)) });
     resetModals();
     render();
     toast('Recipe deleted');
@@ -2220,16 +2398,12 @@
     return match || 'Other';
   }
 
-  async function buildGroceryList() {
-    await buildGroceryListForWeek(weekKey());
-  }
-
   // Cook nights only, each scaled from the recipe's yield to the servings planned.
   // Leftovers Nights buy nothing. Amounts are added up with unit conversion.
-  function groceryItemsForWeek(start) {
+  // Pass onlyDates (a Set of date keys) to get the items for just those cook nights.
+  function groceryItemsForWeek(start, onlyDates = null) {
     const U = window.MealzUnits;
-    const end = dateKey(addDays(parseLocalDate(start), 6));
-    const cookNights = state.meals.filter(m => m.meal_date >= start && m.meal_date <= end && m.type === 'meal' && m.recipe_id);
+    const cookNights = cookNightsForWeek(start).filter(m => !onlyDates || onlyDates.has(m.meal_date));
     const map = new Map();
     const entryFor = (name, category) => {
       const key = name.toLowerCase();
@@ -2270,14 +2444,167 @@
     });
   }
 
-  function groceryAmount(item) {
-    if (!item.measure) return item.amount || '';
-    const extra = String(item.amount || '').split(' + ').slice(1).join(' + ');
+  // The free text amounts on an item, without the part that comes from its measure.
+  function amountExtras(item) {
+    const parts = String(item.amount || '').split(' + ').filter(Boolean);
+    if (!item.measure) return parts;
     const main = window.MealzUnits.formatMeasure(item.measure, state.prefs);
-    return [main, extra].filter(Boolean).join(' + ');
+    return parts.slice(main ? main.split(' + ').length : 0);
   }
 
-  async function buildGroceryListForWeek(start) {
+  function groceryAmount(item) {
+    if (!item.measure) return item.amount || '';
+    const main = window.MealzUnits.formatMeasure(item.measure, state.prefs);
+    return [main, ...amountExtras(item)].filter(Boolean).join(' + ');
+  }
+
+  // ---- Build, Add New Meals, Rebuild ----------------------------------------
+  // Each week remembers which cook nights are already on its grocery list
+  // (state.builds). Comparing that with the plan tells us what is new.
+
+  function cookNightsForWeek(start) {
+    const end = dateKey(addDays(parseLocalDate(start), 6));
+    return state.meals
+      .filter(m => m.meal_date >= start && m.meal_date <= end && m.type === 'meal' && m.recipe_id && recipeById(m.recipe_id))
+      .sort((a, b) => a.meal_date.localeCompare(b.meal_date));
+  }
+
+  function planSnapshot(start) {
+    return cookNightsForWeek(start).map(meal => ({
+      date: meal.meal_date,
+      recipe_id: meal.recipe_id,
+      servings: plannedServings(meal, recipeById(meal.recipe_id))
+    }));
+  }
+
+  function buildFor(start) {
+    return state.builds.find(b => b.week_start === start) || null;
+  }
+
+  // fresh: planned but not on the list. changed: on the list with a different
+  // recipe or servings. removed: on the list but no longer planned.
+  function listStatus(start) {
+    const plan = planSnapshot(start);
+    const build = state.buildsTracked ? buildFor(start) : null;
+    if (!build) {
+      const hasItems = state.groceries.some(g => g.week_start === start && !g.manual);
+      return { built: false, hasItems, plan, fresh: [], changed: [], removed: [] };
+    }
+    const listed = new Map((build.meals || []).map(m => [m.date, m]));
+    const planned = new Set(plan.map(m => m.date));
+    return {
+      built: true,
+      hasItems: true,
+      plan,
+      fresh: plan.filter(m => !listed.has(m.date)),
+      changed: plan.filter(m => listed.has(m.date) && (listed.get(m.date).recipe_id !== m.recipe_id || Number(listed.get(m.date).servings) !== m.servings)),
+      removed: (build.meals || []).filter(m => !planned.has(m.date))
+    };
+  }
+
+  // True when dinners are planned that the list does not cover yet, or the plan changed under it.
+  function listIsBehind(start) {
+    const status = listStatus(start);
+    if (status.built) return Boolean(status.fresh.length || status.changed.length || status.removed.length);
+    return state.buildsTracked && status.plan.length > 0 && !status.hasItems;
+  }
+
+  function dinnerCount(n) {
+    return `${n} ${n === 1 ? 'dinner' : 'dinners'}`;
+  }
+
+  function dayNames(meals) {
+    const names = meals.map(m => weekdayName(m.date));
+    if (names.length < 3) return names.join(' and ');
+    return `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`;
+  }
+
+  function listStatusLine(status) {
+    const outOfStep = status.changed.length || status.removed.length;
+    if (status.fresh.length) return `${dinnerCount(status.fresh.length)} not on the list${outOfStep ? ', plan changed' : ''}`;
+    if (outOfStep) return 'Plan changed since last build';
+    return 'List is up to date';
+  }
+
+  // The same tile on the Week screen and the Grocery tab.
+  function groceryListTile(buildLabel, updateLabel) {
+    const status = listStatus(weekKey());
+    if (!status.built) {
+      const line = status.plan.length ? `From ${dinnerCount(status.plan.length)} this week` : 'Plan a dinner first';
+      return `<button type="button" class="tile" data-action="grocery-update"><span class="tile-icon">🛒</span><strong>${buildLabel}</strong><span>${line}</span></button>`;
+    }
+    return `<button type="button" class="tile ${listIsBehind(weekKey()) ? 'tile-on' : ''}" data-action="grocery-update"><span class="tile-icon">🛒</span><strong>${updateLabel}</strong><span>${escapeHtml(listStatusLine(status))}</span></button>`;
+  }
+
+  function renderGroceryUpdateSheet() {
+    const status = listStatus(weekKey());
+    const notes = [];
+    if (status.changed.length) notes.push(`${dayNames(status.changed)} changed`);
+    if (status.removed.length) notes.push(`${dayNames(status.removed)} ${status.removed.length === 1 ? 'was' : 'were'} taken off the plan`);
+    const addLine = status.fresh.length ? `${dinnerCount(status.fresh.length)}: ${dayNames(status.fresh)}` : 'Nothing new to add';
+    const body = `
+      <div class="sheet-section">
+        <div class="tile-grid">
+          <button type="button" class="tile ${status.fresh.length ? 'tile-on' : ''}" data-action="grocery-add-new" ${status.fresh.length ? '' : 'disabled'}><span class="tile-icon">➕</span><strong>Add New Meals</strong><span>${escapeHtml(addLine)}</span></button>
+          <button type="button" class="tile" data-action="grocery-rebuild"><span class="tile-icon">🔄</span><strong>Rebuild</strong><span>Start over from ${status.plan.length === 1 ? 'the 1 dinner' : `all ${status.plan.length} dinners`}</span></button>
+        </div>
+        ${notes.length ? `<p class="list-callout">Since the last build, ${escapeHtml(notes.join(' and '))}. Add New Meals will not fix that. Rebuild will.</p>` : ''}
+        <p class="form-help list-help"><strong>Add New Meals</strong> leaves the list as it is and brings in only the new dinners. If something is already on the list, its amount goes up, and it comes back unchecked.</p>
+        <p class="form-help list-help"><strong>Rebuild</strong> remakes the list from every dinner this week. Items you deleted come back. Manual items and check marks stay.</p>
+      </div>`;
+    return modalShell('Update Grocery List', formatWeekRange(state.weekStart), body);
+  }
+
+  async function openGroceryUpdate() {
+    const status = listStatus(weekKey());
+    if (status.built) { resetModals({ type: 'groceryUpdate' }); render(); return; }
+    if (!status.plan.length && !status.hasItems) { toast('Plan a dinner first'); return; }
+    await rebuildGroceryList(status.hasItems ? 'Grocery list updated' : 'Grocery list built');
+  }
+
+  async function rebuildGroceryList(message) {
+    await buildGroceryListForWeek(weekKey());
+    state.view = 'grocery';
+    resetModals();
+    render();
+    window.scrollTo(0, 0);
+    toast(message);
+  }
+
+  async function addNewMealsToList() {
+    const U = window.MealzUnits;
+    const start = weekKey();
+    const status = listStatus(start);
+    if (!status.built || !status.fresh.length) { toast('Nothing new to add'); return; }
+    const generated = groceryItemsForWeek(start, new Set(status.fresh.map(m => m.date)));
+    const onList = new Map(state.groceries
+      .filter(g => g.week_start === start && !g.manual)
+      .map(g => [String(g.name).toLowerCase(), g]));
+    const inserts = [];
+    const updates = [];
+    generated.forEach(item => {
+      const hit = onList.get(item.name.toLowerCase());
+      if (!hit) {
+        inserts.push({ week_start: start, name: item.name, amount: item.amount, measure: item.measure, category: item.category, checked: false, manual: false });
+        return;
+      }
+      const combined = hit.measure || item.measure ? U.combineMeasures(hit.measure, item.measure) : null;
+      const measure = combined && !U.isEmptyMeasure(combined) ? combined : null;
+      const amount = [measure ? U.formatMeasure(measure, state.prefs) : '', ...amountExtras(hit), ...amountExtras(item)].filter(Boolean).join(' + ');
+      updates.push({ ...hit, measure, amount, checked: false });
+    });
+    for (const item of updates) await store.saveGrocery(item);
+    if (inserts.length) await store.addGroceries(inserts);
+    await store.saveBuild(start, [...(buildFor(start)?.meals || []), ...status.fresh]);
+    await reloadData();
+    state.view = 'grocery';
+    resetModals();
+    render();
+    window.scrollTo(0, 0);
+    toast(`Added ${dinnerCount(status.fresh.length)} to the list`);
+  }
+
+  async function buildGroceryListForWeek(start, { track = true } = {}) {
     const existing = state.groceries.filter(g => g.week_start === start);
     const checkedByName = new Map(existing.map(i => [String(i.name).toLowerCase(), i.checked]));
     const generated = groceryItemsForWeek(start).map(item => ({
@@ -2290,6 +2617,7 @@
       manual: false
     }));
     await store.replaceAutoGroceries(start, generated);
+    if (track && state.buildsTracked) await store.saveBuild(start, planSnapshot(start));
     await reloadData();
   }
 
@@ -2306,6 +2634,7 @@
     if (!items.length) return;
     if (!confirm(`Clear all ${items.length} items from this week's grocery list? This cannot be undone.`)) return;
     await store.clearWeek(weekKey());
+    if (state.buildsTracked && buildFor(weekKey())) await store.deleteBuild(weekKey());
     await reloadData();
     render();
     toast('Grocery list cleared');
