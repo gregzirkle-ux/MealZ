@@ -49,6 +49,14 @@ Read this first. It carries everything decided in the planning chat (Nov 7, 2026
 * App: SupabaseStore takes the member and stamps `household_id` on inserts; realtime filters on `household_id`; More shows who is signed in and the household; the meal sheet shows "Planned by".
 * Deferred from Phase 1: splitting `app.js` into a few modules. Do it when convenient, with no behavior change.
 
+### 7.2.2: Build, Add New Meals and Rebuild (built Dec 20, 2026, waiting on Greg's approval to go live)
+* Greg's ask: a clear Build button once planning is done, plus the choice to Add or Rebuild after planning more dinners.
+* New table `grocery_builds` (primary key `household_id, week_start`; `meals` jsonb is a list of `{ date, recipe_id, servings }` for the cook nights already on that week's list). SQL: `supabase-v7-grocery-builds.sql`. RLS is `household_id = current_household_id()`, same as the other tables. In the realtime publication.
+* App: `listStatus(start)` compares the plan with the build row and returns fresh, changed and removed cook nights. `groceryListTile()` draws the Build or Update tile on Week and Grocery. `addNewMealsToList()` adds only fresh nights and bumps amounts on matching auto items with `MealzUnits.combineMeasures`. `buildGroceryListForWeek()` is the Rebuild and saves the build row.
+* If `grocery_builds` does not exist yet, `state.buildsTracked` is false and the app behaves as before.
+* Decisions Greg made: Add bumps the amount on an existing line (and unchecks it). Rebuild keeps manual items and check marks. The note button was renamed Add Note to List.
+* Not done on purpose: Add does not handle a dinner whose servings changed after it was listed. That shows as "plan changed" and needs Rebuild.
+
 ## Current data shapes
 
 * `recipes.ingredients` is jsonb: `[{ amount: "1 lb", name: "ground turkey", category: "Meat" }]`, free text amounts. Dish type lives in `tags` as `dish:Chicken`.
