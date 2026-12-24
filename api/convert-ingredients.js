@@ -214,4 +214,4 @@ async function handler(req, res) {
 }
 
 module.exports = handler;
-module.exports._internal = { SCHEMA, UNITS, CATEGORIES, cleanInput, buildPrompt, normalizeResult, supportsServerFallback };
+module.exports._internal = { verifyMember, SCHEMA, UNITS, CATEGORIES, cleanInput, buildPrompt, normalizeResult, supportsServerFallback };

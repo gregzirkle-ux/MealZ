@@ -4,6 +4,34 @@ A shared dinner planner and recipe keeper built for phones first.
 
 **Main loop:** Plan the week, pick a recipe, add notes, shop, cook.
 
+## V7.4: The pantry
+
+Mealz now knows what is in your kitchen, and the grocery list skips what you already have.
+
+### What changed
+1. **New Pantry tab** with three tiles at the top:
+   * **Photos.** Take a picture of a shelf, the fridge, the freezer or a receipt, up to 5 at a time. AI lists what it sees, and you check the list before anything saves. Items it is not sure about are marked and come first.
+   * **Add Item.** Type it in.
+   * **Staples.** Tap the basics you keep at home, such as salt, oil and flour.
+2. **Two ways to track.** Cans, meat, produce and packages have a count. Spices, oils, sauces, flour and rice are Have, Low or Out. Mealz picks one, and you can change it when you add or edit an item.
+3. **Shelf or receipt.** A shelf photo replaces the amount you had, because it shows what is there now. A receipt adds to it.
+4. **Smart grocery list.**
+   * Covered by the pantry: moves to a folded **Already Have** section at the bottom. **Buy Anyway** puts it back.
+   * Partly covered: the list shows only the rest to buy.
+   * Amounts that cannot be compared, such as 1 package against 4 oz: stays on the list and asks if it is enough.
+   * Low staples stay on the list with a note.
+   * Food needed by dinners earlier than that week is set aside first.
+5. **Shared.** You both see the same pantry.
+
+### Good to know
+* Cooking a dinner does not take food out of the pantry yet, and checking off groceries does not add it. Both come next. Until then, adjust amounts on the Pantry tab or take a new photo.
+* Photos are shrunk on the phone, read once by the AI, and not saved in Mealz.
+* Photo reading uses the same Anthropic key as ingredient conversion. Expect a few cents per batch of photos.
+
+### Installing 7.4
+1. In Supabase, SQL Editor, run `supabase-v7-4-pantry.sql` once. Safe to run twice. It also covers the 7.2.2 grocery step, so it is the only file you need to run.
+2. Deploy. If the app goes live first, nothing breaks. The Pantry tab says one setup step is left.
+
 ## V7.3.1: Broth, spices and oils go to Pantry
 Imported recipes used to put chicken broth under Meat, and black pepper and avocado oil under Produce. All importers now file them under Pantry. Chicken thighs in broth stays in Meat. Recipes already saved are not touched. No database changes.
 
