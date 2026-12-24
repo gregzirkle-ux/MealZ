@@ -2,7 +2,7 @@
   'use strict';
 
   // Bump this, and version.json, with every update so More shows which one is running.
-  const APP_VERSION = '7.3.0';
+  const APP_VERSION = '7.3.1';
 
   const root = document.getElementById('app');
   const config = window.MEALZ_CONFIG || window.WEEKNIGHT_CONFIG || {};

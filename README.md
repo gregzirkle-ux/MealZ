@@ -4,6 +4,9 @@ A shared dinner planner and recipe keeper built for phones first.
 
 **Main loop:** Plan the week, pick a recipe, add notes, shop, cook.
 
+## V7.3.1: Broth, spices and oils go to Pantry
+Imported recipes used to put chicken broth under Meat, and black pepper and avocado oil under Produce. All importers now file them under Pantry. Chicken thighs in broth stays in Meat. Recipes already saved are not touched. No database changes.
+
 ## V7.3: Add Recipe at the top, and recipe files
 
 ### What changed
