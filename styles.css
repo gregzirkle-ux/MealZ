@@ -213,7 +213,7 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
   background: rgba(255, 255, 255, .97);
   border-top: 1px solid var(--line);
   display: grid;
-  grid-template-columns: repeat(4, 1fr);
+  grid-template-columns: repeat(5, 1fr);
   gap: 4px;
   padding: 6px 8px calc(6px + env(safe-area-inset-bottom));
   z-index: 60;
@@ -602,6 +602,38 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
 .seg { display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; gap: 4px; background: var(--gray-soft); border-radius: 12px; padding: 4px; }
 .seg-btn { border: 0; background: transparent; border-radius: 9px; min-height: 40px; font-size: 14px; font-weight: 700; color: var(--muted); }
 .seg-btn.active { background: white; color: var(--text); box-shadow: 0 1px 3px rgba(26, 26, 25, 0.12); }
+
+/* V7.4: pantry */
+.pantry-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; min-height: 58px; padding: 8px 0; border-bottom: 1px solid #f0eee9; }
+.pantry-row:last-child { border-bottom: 0; }
+.pantry-name { flex: 1; min-width: 0; border: 0; background: none; padding: 6px 0; text-align: left; color: var(--text); font: inherit; }
+.pantry-name strong { display: block; font-size: 15px; overflow-wrap: anywhere; }
+.pantry-name span { display: block; color: var(--muted); font-size: 13px; margin-top: 2px; }
+.pantry-row.is-out .pantry-name strong, .scan-row.is-out { opacity: .5; }
+.pantry-step { display: flex; gap: 8px; }
+.pantry-step button { width: 44px; height: 44px; border-radius: 12px; border: 1px solid var(--line); background: white; font-size: 20px; color: var(--text); }
+.pantry-step button:disabled { opacity: .35; }
+.level-seg { min-width: 168px; }
+.level-seg .seg-btn { font-size: 13px; padding: 0 8px; }
+.level-seg .level-have.active { color: var(--green-deep); }
+.level-seg .level-low.active { background: var(--amber); color: var(--amber-deep); }
+.level-seg .level-out.active { background: var(--red-soft); color: var(--red); }
+.pantry-qty { display: grid; grid-template-columns: 1fr 1.4fr; gap: 8px; }
+.pantry-note { display: block; color: var(--amber-deep); font-size: 12.5px; margin-top: 2px; }
+.grocery-item .link-btn { display: block; margin-top: 3px; }
+.scan-row { display: grid; grid-template-columns: auto 1fr; gap: 12px; padding: 12px 0; border-bottom: 1px solid var(--line); }
+.scan-row > input { width: 24px; height: 24px; margin-top: 11px; accent-color: var(--green); }
+.scan-main { display: grid; gap: 8px; min-width: 0; }
+.scan-name { display: flex; align-items: center; gap: 8px; }
+.scan-name .text-input { flex: 1; min-width: 0; font-weight: 700; }
+.scan-note { color: var(--muted); font-size: 12.5px; }
+.scan-note:empty { display: none; }
+.scan-more { display: inline-flex; align-items: center; justify-content: center; }
+.sheet-foot { position: sticky; bottom: calc(-22px - env(safe-area-inset-bottom)); margin-bottom: calc(-22px - env(safe-area-inset-bottom)); display: grid; gap: 8px; padding: 12px 0 calc(22px + env(safe-area-inset-bottom)); background: var(--bg); }
+.have-panel { margin-top: 12px; }
+.have-head { width: 100%; display: flex; align-items: center; justify-content: space-between; border: 0; background: none; padding: 4px 0; text-align: left; color: var(--text); font: inherit; min-height: 44px; }
+.have-head strong { display: block; font-size: 16px; }
+.have-head small { color: var(--muted); font-size: 13px; }
 
 .auth-or { margin: 6px 0 0; font-size: 13px; color: var(--muted); text-align: center; }
 .link-btn { border: 0; background: none; padding: 0; color: var(--green-deep); font-weight: 700; font-size: 13px; text-decoration: underline; }

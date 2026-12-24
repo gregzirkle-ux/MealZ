@@ -2,7 +2,7 @@
   'use strict';
 
   // Bump this, and version.json, with every update so More shows which one is running.
-  const APP_VERSION = '7.3.1';
+  const APP_VERSION = '7.4.0';
 
   const root = document.getElementById('app');
   const config = window.MEALZ_CONFIG || window.WEEKNIGHT_CONFIG || {};
@@ -27,6 +27,11 @@
     // One row per week: which cook nights are already on that week's grocery list.
     builds: [],
     buildsTracked: true,
+    // What is in the kitchen. pantryTracked is false until the 7.4 SQL has been run.
+    pantry: [],
+    pantryTracked: true,
+    pantrySearch: '',
+    showHave: false,
     user: null,
     member: null,
     members: [],
@@ -367,6 +372,7 @@
         meals: this.read('meals'),
         groceries: this.read('groceries'),
         builds: this.read('builds'),
+        pantry: this.read('pantry'),
         ingredientLines: this.read('ingredients')
       };
     }
@@ -455,8 +461,19 @@
     async deleteBuild(start) {
       this.write('builds', this.read('builds').filter(b => b.week_start !== start));
     }
+    async savePantry(rows) {
+      const all = this.read('pantry');
+      rows.forEach(row => {
+        const index = all.findIndex(p => p.id === row.id);
+        if (row.id && index >= 0) all[index] = row; else all.push({ ...row, id: uid() });
+      });
+      this.write('pantry', all);
+    }
+    async deletePantry(id) {
+      this.write('pantry', this.read('pantry').filter(p => p.id !== id));
+    }
     async reset() {
-      ['recipes', 'meals', 'groceries', 'builds', 'ingredients'].forEach(k => localStorage.removeItem(this.prefix + k));
+      ['recipes', 'meals', 'groceries', 'builds', 'pantry', 'ingredients'].forEach(k => localStorage.removeItem(this.prefix + k));
       await this.initialize();
     }
   }
@@ -480,16 +497,17 @@
       }
     }
     async loadAll() {
-      const [recipesRes, mealsRes, groceriesRes, ingredientLines, builds] = await Promise.all([
+      const [recipesRes, mealsRes, groceriesRes, ingredientLines, builds, pantry] = await Promise.all([
         this.client.from('recipes').select('*').order('created_at', { ascending: true }),
         this.client.from('weekly_meals').select('*').order('meal_date', { ascending: true }),
         this.client.from('grocery_items').select('*').order('created_at', { ascending: true }),
         this.loadIngredientLines(),
-        this.loadBuilds()
+        this.loadBuilds(),
+        this.loadPantry()
       ]);
       const error = recipesRes.error || mealsRes.error || groceriesRes.error;
       if (error) throw error;
-      return { recipes: recipesRes.data, meals: mealsRes.data, groceries: groceriesRes.data, ingredientLines, builds };
+      return { recipes: recipesRes.data, meals: mealsRes.data, groceries: groceriesRes.data, ingredientLines, builds, pantry };
     }
     // Returns null before supabase-v7-grocery-builds.sql is run. The app then
     // works the old way: one Build button that remakes the whole list.
@@ -500,6 +518,31 @@
         throw error;
       }
       return data || [];
+    }
+    // Returns null before supabase-v7-4-pantry.sql is run. Everything else still works.
+    async loadPantry() {
+      const { data, error } = await this.client.from('pantry_items').select('id,name,category,kind,level,qty,unit').order('name', { ascending: true });
+      if (error) {
+        if (/pantry_items/i.test(error.message || '')) return null;
+        throw error;
+      }
+      return data || [];
+    }
+    async savePantry(rows) {
+      const fields = row => ({ name: row.name, category: row.category, kind: row.kind, level: row.level, qty: row.qty, unit: row.unit || '' });
+      const fresh = rows.filter(row => !row.id).map(row => ({ ...fields(row), household_id: this.householdId }));
+      if (fresh.length) {
+        const { error } = await this.client.from('pantry_items').insert(fresh);
+        if (error) throw error;
+      }
+      for (const row of rows.filter(r => r.id)) {
+        const { error } = await this.client.from('pantry_items').update(fields(row)).eq('id', row.id);
+        if (error) throw error;
+      }
+    }
+    async deletePantry(id) {
+      const { error } = await this.client.from('pantry_items').delete().eq('id', id);
+      if (error) throw error;
     }
     async saveBuild(start, meals) {
       const { error } = await this.client.from('grocery_builds')
@@ -722,6 +765,9 @@
     if (state.buildsTracked) {
       channel = channel.on('postgres_changes', { event: '*', schema: 'public', table: 'grocery_builds', filter: `household_id=eq.${householdId}` }, scheduleReload);
     }
+    if (state.pantryTracked) {
+      channel = channel.on('postgres_changes', { event: '*', schema: 'public', table: 'pantry_items', filter: `household_id=eq.${householdId}` }, scheduleReload);
+    }
     realtimeChannel = channel
       .on('postgres_changes', { event: '*', schema: 'public', table: 'recipes', filter: `household_id=eq.${householdId}` }, scheduleReload)
       .on('postgres_changes', { event: '*', schema: 'public', table: 'weekly_meals', filter: `household_id=eq.${householdId}` }, scheduleReload)
@@ -740,7 +786,7 @@
 
   // Background updates should not wipe out a recipe form someone is typing in.
   function renderUnlessEditing() {
-    if (state.modal?.type === 'importRecipes') return;
+    if (['importRecipes', 'pantryItem', 'pantryStaples', 'pantryReview'].includes(state.modal?.type)) return;
     if (state.modal?.type === 'addRecipe' && state.modal.mode !== 'import') return;
     render();
   }
@@ -753,6 +799,8 @@
     state.groceries = data.groceries || [];
     state.builds = data.builds || [];
     state.buildsTracked = data.builds != null;
+    state.pantry = data.pantry || [];
+    state.pantryTracked = data.pantry != null;
     state.ingredientLines = data.ingredientLines || [];
     if (sb && state.member) {
       const { data: members } = await sb.from('household_members').select('household_id,user_id,display_name,email');
@@ -1069,13 +1117,14 @@
   function renderView() {
     if (state.view === 'recipes') return renderRecipes();
     if (state.view === 'grocery') return renderGrocery();
+    if (state.view === 'pantry') return renderPantry();
     if (state.view === 'more') return renderMore();
     return renderWeek();
   }
 
   function renderBottomNav() {
     const items = [
-      ['week', '📅', 'Week'], ['recipes', '🍽', 'Recipes'], ['grocery', '🛒', 'Grocery'], ['more', '•••', 'More']
+      ['week', '📅', 'Week'], ['recipes', '🍽', 'Recipes'], ['grocery', '🛒', 'Grocery'], ['pantry', '🥫', 'Pantry'], ['more', '•••', 'More']
     ];
     // A dot on Grocery when this week's list is behind the plan.
     const dot = listIsBehind(weekKey()) ? '<i class="nav-dot" role="img" aria-label="Grocery list needs an update"></i>' : '';
@@ -1333,13 +1382,16 @@
 
   function renderGrocery() {
     const items = currentWeekGroceries();
-    const remaining = items.filter(i => !i.checked).length;
-    const visible = state.hideChecked ? items.filter(i => !i.checked) : items;
-    const categories = ['Produce', 'Meat', 'Dairy', 'Bakery', 'Pantry', 'Frozen', 'Other'];
+    const cover = pantryCoverage(weekKey(), items);
+    const tucked = items.filter(i => isTucked(i, cover));
+    const toBuy = items.filter(i => !isTucked(i, cover));
+    const remaining = toBuy.filter(i => !i.checked).length;
+    const visible = state.hideChecked ? toBuy.filter(i => !i.checked) : toBuy;
+    const categories = GROCERY_CATEGORIES;
     return `<section class="panel">
       <div class="grocery-head">
         <div><h2 class="section-title">Grocery List</h2><p class="section-subtitle">${formatWeekRange(state.weekStart)}</p></div>
-        <div class="count-line">${items.length ? `${remaining} of ${items.length} still to get` : 'Nothing on the list yet'}</div>
+        <div class="count-line">${items.length ? `${remaining} of ${toBuy.length} still to get${tucked.length ? ` · ${tucked.length} already have` : ''}` : 'Nothing on the list yet'}</div>
       </div>
       <form id="grocery-form" class="grocery-add">
         <input class="text-input" name="name" placeholder="Add milk, fruit, snacks…" required />
@@ -1354,20 +1406,356 @@
       </div>
     </section>
     <section class="panel">
-      ${visible.length ? categories.map(cat => renderGroceryCategory(cat, visible.filter(i => (i.category || 'Other') === cat))).join('') : '<div class="empty-state"><strong>Nothing to show.</strong>Plan dinners, then tap Build Grocery List on the Week screen. You can also add anything manually.</div>'}
-    </section>`;
+      ${visible.length ? categories.map(cat => renderGroceryCategory(cat, visible.filter(i => (i.category || 'Other') === cat), cover)).join('') : tucked.length ? '<div class="empty-state"><strong>Nothing left to buy.</strong>Your pantry covers the rest.</div>' : '<div class="empty-state"><strong>Nothing to show.</strong>Plan dinners, then tap Build Grocery List on the Week screen. You can also add anything manually.</div>'}
+    </section>
+    ${renderAlreadyHave(tucked, cover)}`;
   }
 
-  function renderGroceryCategory(category, items) {
+  function renderGroceryCategory(category, items, cover = new Map()) {
     if (!items.length) return '';
     const sorted = [...items].sort((a, b) => Number(a.checked) - Number(b.checked));
     return `<div class="grocery-category"><h3>${escapeHtml(category)}</h3><div class="grocery-list">
-      ${sorted.map(item => `<label class="grocery-item ${item.checked ? 'checked' : ''}">
+      ${sorted.map(item => {
+        const c = cover.get(item.id);
+        const buy = c?.status === 'partial' && !item.checked ? window.MealzUnits.formatMeasure(c.buy, state.prefs) : '';
+        const amount = buy || groceryAmount(item);
+        return `<label class="grocery-item ${item.checked ? 'checked' : ''}">
         <input type="checkbox" data-action="toggle-grocery" data-id="${item.id}" ${item.checked ? 'checked' : ''} />
-        <span><span class="grocery-name">${escapeHtml(item.name)}</span>${groceryAmount(item) ? `<span class="grocery-amount"> · ${escapeHtml(groceryAmount(item))}</span>` : ''}${item.manual ? '<span class="grocery-amount"> · added manually</span>' : ''}</span>
+        <span><span class="grocery-name">${escapeHtml(item.name)}</span>${amount ? `<span class="grocery-amount"> · ${escapeHtml(amount)}</span>` : ''}${item.manual ? '<span class="grocery-amount"> · added manually</span>' : ''}${pantryNote(item, cover)}</span>
         <button type="button" class="delete-item" data-action="delete-grocery" data-id="${item.id}" aria-label="Delete item">×</button>
-      </label>`).join('')}
+      </label>`;
+      }).join('')}
     </div></div>`;
+  }
+
+  // ---- Pantry ----------------------------------------------------------------
+
+  const GROCERY_CATEGORIES = ['Produce', 'Meat', 'Dairy', 'Bakery', 'Pantry', 'Frozen', 'Other'];
+  const LEVEL_LABELS = { have: 'Have', low: 'Low', out: 'Out' };
+  const PANTRY_UNITS = ['', 'can', 'jar', 'box', 'bag', 'bottle', 'package', 'container', 'bunch', 'head', 'stick', 'lb', 'oz', 'cup', 'quart', 'gallon'];
+  const MAX_PANTRY_PHOTOS = 5;
+
+  function pantryAmount(row) {
+    if (row.kind === 'level') return LEVEL_LABELS[row.level] || 'Have';
+    return window.MealzUnits.formatLineAmount(row.qty, row.unit, state.prefs) || 'Out';
+  }
+
+  function pantryMatch(name) {
+    const key = window.MealzPantry.canonical(name);
+    return state.pantry.find(p => window.MealzPantry.canonical(p.name) === key) || null;
+  }
+
+  function titleCase(name) {
+    const text = String(name || '').trim();
+    return text ? text[0].toUpperCase() + text.slice(1) : '';
+  }
+
+  function levelSeg(level, action, extra) {
+    return `<div class="seg level-seg">${Object.entries(LEVEL_LABELS).map(([key, label]) => `<button type="button" class="seg-btn level-${key} ${level === key ? 'active' : ''}" data-action="${action}" data-level="${key}" ${extra}>${label}</button>`).join('')}</div>`;
+  }
+
+  function pantryVisible() {
+    const q = state.pantrySearch.trim().toLowerCase();
+    return state.pantry.filter(p => !q || p.name.toLowerCase().includes(q))
+      .sort((a, b) => a.name.localeCompare(b.name));
+  }
+
+  function pantryListInner() {
+    const rows = pantryVisible();
+    if (!state.pantry.length) return '<div class="empty-state"><strong>Your pantry is empty.</strong>Take a photo of a shelf, or tap Staples to check off the basics.</div>';
+    if (!rows.length) return '<div class="empty-state"><strong>Nothing matches.</strong>Try another search.</div>';
+    return GROCERY_CATEGORIES.map(cat => {
+      const group = rows.filter(r => normalizeCategory(r.category) === cat);
+      if (!group.length) return '';
+      return `<div class="grocery-category"><h3>${cat === 'Pantry' ? 'Dry goods and spices' : cat}</h3>${group.map(row => {
+        const out = row.kind === 'level' ? row.level === 'out' : !(Number(row.qty) > 0);
+        return `<div class="pantry-row ${out ? 'is-out' : ''}">
+          <button type="button" class="pantry-name" data-action="pantry-edit" data-id="${row.id}"><strong>${escapeHtml(titleCase(row.name))}</strong>${row.kind === 'count' ? `<span>${out ? 'Out' : escapeHtml(pantryAmount(row))}</span>` : ''}</button>
+          ${row.kind === 'level'
+            ? levelSeg(row.level, 'pantry-level', `data-id="${row.id}"`)
+            : `<div class="pantry-step"><button type="button" data-action="pantry-step" data-id="${row.id}" data-step="-1" aria-label="One less" ${out ? 'disabled' : ''}>−</button><button type="button" data-action="pantry-step" data-id="${row.id}" data-step="1" aria-label="One more">＋</button></div>`}
+        </div>`;
+      }).join('')}</div>`;
+    }).join('');
+  }
+
+  function renderPantry() {
+    if (!state.pantryTracked) {
+      return '<section class="panel empty-state"><strong>One setup step left.</strong>Run supabase-v7-4-pantry.sql in Supabase, then reopen Mealz.</section>';
+    }
+    const count = state.pantry.length;
+    return `
+      <section class="tile-grid tile-grid-3 recipe-actions">
+        <label class="tile file-tile" for="pantry-photos"><span class="tile-icon">📷</span><strong>Photos</strong><span>Shelf or receipt</span><input id="pantry-photos" class="visually-hidden-file" type="file" accept="image/*" multiple /></label>
+        <button type="button" class="tile" data-action="pantry-add"><span class="tile-icon">＋</span><strong>Add Item</strong><span>Type it in</span></button>
+        <button type="button" class="tile" data-action="pantry-staples"><span class="tile-icon">🧂</span><strong>Staples</strong><span>Check off basics</span></button>
+      </section>
+      <section>
+        <div class="sticky-head"><input id="pantry-search" class="search-input" type="search" placeholder="Search your pantry" value="${escapeHtml(state.pantrySearch)}" /></div>
+        <div class="list-head"><h3>Pantry</h3><span>${count} ${count === 1 ? 'item' : 'items'}</span></div>
+        <div class="pantry-list">${pantryListInner()}</div>
+      </section>`;
+  }
+
+  function pantryAmountFields(draft, action, extra, field) {
+    if (draft.kind === 'level') return levelSeg(draft.level || 'have', action, extra);
+    const units = PANTRY_UNITS.includes(draft.unit || '') ? PANTRY_UNITS : [...PANTRY_UNITS, draft.unit];
+    return `<div class="pantry-qty"><input class="text-input" type="number" inputmode="decimal" min="0" max="9999" step="any" aria-label="Amount" ${field('qty')} value="${escapeHtml(draft.qty ?? 1)}" />
+      <select class="select-input" aria-label="Unit" ${field('unit')}>${units.map(u => `<option value="${escapeHtml(u)}" ${u === (draft.unit || '') ? 'selected' : ''}>${escapeHtml(u || 'each')}</option>`).join('')}</select></div>`;
+  }
+
+  function pantryItemAmountInner() {
+    const { draft } = state.modal;
+    return `<div class="seg">${[['count', 'Count it'], ['level', 'Have, Low or Out']].map(([key, label]) => `<button type="button" class="seg-btn ${draft.kind === key ? 'active' : ''}" data-action="pantry-draft-kind" data-kind="${key}">${label}</button>`).join('')}</div>
+      <div style="margin-top:10px">${pantryAmountFields(draft, 'pantry-draft-level', '', name => `data-draft="${name}"`)}</div>`;
+  }
+
+  function renderPantryItemSheet() {
+    const { draft } = state.modal;
+    const body = `<form id="pantry-form" class="form-grid">
+      <div class="form-field full"><label for="pantry-item-name">Name</label><input id="pantry-item-name" class="text-input" data-draft="name" autocomplete="off" required maxlength="120" placeholder="Black beans" value="${escapeHtml(draft.name || '')}" /></div>
+      <div class="form-field full"><label>How much</label><div id="pantry-amount">${pantryItemAmountInner()}</div></div>
+      <div class="form-field full"><label for="pantry-item-category">Section</label><select id="pantry-item-category" class="select-input" data-draft="category">${GROCERY_CATEGORIES.map(c => `<option ${c === draft.category ? 'selected' : ''}>${c}</option>`).join('')}</select></div>
+      <div class="form-field full"><button class="btn btn-primary btn-wide" type="submit">${draft.id ? 'Save Changes' : 'Add to Pantry'}</button></div>
+      ${draft.id ? '<div class="form-field full"><button class="btn btn-danger btn-wide" type="button" data-action="pantry-delete">Remove From Pantry</button></div>' : ''}
+    </form>`;
+    return modalShell(draft.id ? 'Edit Item' : 'Add Item', '', body);
+  }
+
+  function renderPantryStaplesSheet() {
+    const picked = new Set(state.modal.picked);
+    const body = `${window.MealzPantry.STAPLES.map(([title, , names]) => `<div class="sheet-section"><h3>${escapeHtml(title)}</h3><div class="filter-options">${names.map(name => {
+      const owned = pantryMatch(name);
+      const on = owned || picked.has(name);
+      return `<button type="button" class="filter-option ${on ? 'active' : ''}" data-action="pantry-staple" data-name="${escapeHtml(name)}" ${owned ? 'disabled' : ''}><span class="filter-check">${on ? '✓' : ''}</span>${escapeHtml(name)}</button>`;
+    }).join('')}</div></div>`).join('')}
+      <div class="sheet-foot"><button type="button" class="btn btn-primary btn-wide" data-action="pantry-staples-save" ${picked.size ? '' : 'disabled'}>${picked.size ? `Add ${picked.size} to Pantry` : 'Tap what you have'}</button></div>`;
+    return modalShell('Staples', 'Tap everything you have at home.', body);
+  }
+
+  function renderPantryScanning() {
+    const n = state.modal.count;
+    return modalShell('Reading Photos', '', `<div class="import-recipe-panel"><div class="import-success"><strong>Looking at ${n === 1 ? 'your photo' : `${n} photos`}…</strong><span>This can take up to a minute. Keep Mealz open.</span></div></div>`);
+  }
+
+  // What saving a found item does to the pantry. A receipt adds to what is there. A
+  // shelf photo replaces it, because the photo shows everything that is there now.
+  function pantryChange(found, photoType) {
+    const U = window.MealzUnits;
+    const current = pantryMatch(found.name);
+    const clean = window.MealzPantry.cleanItem({ ...found, category: normalizeCategory(found.category) });
+    if (!current) return { row: clean, note: '' };
+    const row = { ...current, kind: current.kind, level: current.level, qty: current.qty, unit: current.unit };
+    if (current.kind === 'level') {
+      row.level = found.kind === 'level' ? clean.level : 'have';
+      return { row, note: `In your pantry: ${LEVEL_LABELS[current.level]}` };
+    }
+    const next = found.kind === 'level' ? { qty: Math.max(1, Number(current.qty) || 0), unit: current.unit } : { qty: clean.qty, unit: clean.unit };
+    const had = Number(current.qty) || 0;
+    if (photoType === 'receipt' && found.kind === 'count' && had > 0) {
+      const from = U.normalizeUnit(next.unit);
+      const to = U.normalizeUnit(current.unit);
+      const weigh = from in U.WEIGHT && to in U.WEIGHT;
+      if (from === to || weigh) {
+        const added = weigh ? next.qty * U.WEIGHT[from] / U.WEIGHT[to] : next.qty;
+        row.qty = Math.round((had + added) * 100) / 100;
+        return { row, note: `Adds to the ${pantryAmount(current)} you have` };
+      }
+    }
+    row.qty = next.qty; row.unit = next.unit;
+    const same = pantryAmount(row) === pantryAmount(current);
+    return { row, note: same ? 'Already in your pantry' : `Replaces ${pantryAmount(current)}` };
+  }
+
+  function renderPantryReview() {
+    const { items, photoType } = state.modal;
+    const on = items.filter(i => i.include).length;
+    const unsure = items.filter(i => i.unsure).length;
+    const body = `<div class="import-recipe-panel">
+      <div class="import-success"><strong>✓ Found ${items.length} ${items.length === 1 ? 'item' : 'items'}</strong><span>${photoType === 'receipt' ? 'Read as a receipt, so these add to what you have.' : 'Fix anything that is off, then save.'}${unsure ? ` ${unsure} marked ⚑ ${unsure === 1 ? 'needs' : 'need'} a quick check.` : ''}</span></div>
+      <div>${items.map((item, i) => `<div class="scan-row ${item.include ? '' : 'is-out'}">
+        <input type="checkbox" aria-label="Include" data-action="scan-include" data-index="${i}" ${item.include ? 'checked' : ''} />
+        <div class="scan-main">
+          <div class="scan-name">${item.unsure ? '<span class="flag">⚑</span>' : ''}<input class="text-input" aria-label="Name" maxlength="120" data-scan="name" data-index="${i}" value="${escapeHtml(item.name)}" /></div>
+          ${pantryAmountFields(item, 'scan-level', `data-index="${i}"`, name => `data-scan="${name}" data-index="${i}"`)}
+          <span class="scan-note" data-note="${i}">${escapeHtml(pantryChange(item, photoType).note)}</span>
+        </div>
+      </div>`).join('')}</div>
+      <div class="sheet-foot">
+        <button type="button" class="btn btn-primary btn-wide" data-action="scan-save" ${on ? '' : 'disabled'}>Save ${on} to Pantry</button>
+        <label class="btn btn-outline btn-wide file-tile scan-more" for="pantry-photos-more">Add More Photos<input id="pantry-photos-more" class="visually-hidden-file" type="file" accept="image/*" multiple /></label>
+      </div>
+    </div>`;
+    return modalShell('Check the List', 'Nothing is saved yet.', body);
+  }
+
+  // Phones take huge photos. Shrink them before sending, and drop hidden data such as location.
+  async function shrinkPhoto(file, size, quality) {
+    const url = URL.createObjectURL(file);
+    try {
+      const img = new Image();
+      img.src = url;
+      try { await img.decode(); } catch { throw new Error(`Mealz could not open ${file.name || 'that photo'}.`); }
+      const scale = Math.min(1, size / Math.max(img.naturalWidth, img.naturalHeight));
+      const canvas = document.createElement('canvas');
+      canvas.width = Math.max(1, Math.round(img.naturalWidth * scale));
+      canvas.height = Math.max(1, Math.round(img.naturalHeight * scale));
+      const ctx = canvas.getContext('2d');
+      ctx.fillStyle = 'white';
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+      ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+      return canvas.toDataURL('image/jpeg', quality).split(',')[1];
+    } finally { URL.revokeObjectURL(url); }
+  }
+
+  async function preparePhotos(files) {
+    for (const [size, quality] of [[2000, .8], [1700, .72], [1400, .65], [1100, .6]]) {
+      const photos = [];
+      for (const file of files) photos.push(await shrinkPhoto(file, size, quality));
+      if (photos.reduce((sum, p) => sum + p.length, 0) < 4_000_000) return photos;
+    }
+    throw new Error('Those photos are too large. Try fewer at a time.');
+  }
+
+  function mergeFound(list, found) {
+    const P = window.MealzPantry;
+    const out = [...list];
+    found.forEach(item => {
+      const key = P.canonical(item.name);
+      const at = out.findIndex(o => P.canonical(o.name) === key);
+      if (at < 0) out.push({ ...item, include: true });
+      else if (item.kind === 'count' && out[at].kind === 'count' && item.unit === out[at].unit) {
+        // It could be the same can twice, so keep the larger count and ask for a look.
+        out[at] = { ...out[at], qty: Math.max(Number(out[at].qty) || 0, item.qty), unsure: true };
+      }
+    });
+    return out.sort((a, b) => Number(b.unsure) - Number(a.unsure));
+  }
+
+  async function scanPantryPhotos(files) {
+    const previous = state.modal?.type === 'pantryReview' ? state.modal : null;
+    const picked = files.slice(0, MAX_PANTRY_PHOTOS);
+    const scan = { type: 'pantryScanning', count: picked.length };
+    resetModals(scan);
+    render();
+    try {
+      if (!sharedMode) throw new Error('Photo reading runs on the live site.');
+      const photos = await preparePhotos(picked);
+      const { data: auth } = await sb.auth.getSession();
+      const known = [...new Set([...state.pantry.map(p => p.name), ...state.ingredientLines.map(l => l.item)].map(n => String(n || '').trim().toLowerCase()).filter(Boolean))].slice(0, 400);
+      let response;
+      try {
+        response = await fetch('/api/scan-pantry', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${auth.session?.access_token || ''}` },
+          body: JSON.stringify({ photos, known })
+        });
+      } catch { throw new Error('Mealz could not send the photos. Check your connection and try again.'); }
+      const result = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(result.error || (response.status === 504 ? 'That took too long. Try fewer photos at a time.' : 'Photo reading failed. Try again.'));
+      if (state.modal !== scan) return; // Closed while it was working.
+      if (!result.items?.length) throw new Error('No food found in that photo. Try getting closer, with the labels facing you.');
+      // A receipt adds and a shelf replaces, so the two cannot share one list.
+      if (previous && (previous.photoType === 'receipt') !== (result.photo_type === 'receipt')) throw new Error('Save this list first, then do shelves and receipts separately.');
+      resetModals({ type: 'pantryReview', photoType: previous?.photoType || result.photo_type, items: mergeFound(previous?.items || [], result.items) });
+      render();
+      if (files.length > picked.length) toast(`Read the first ${MAX_PANTRY_PHOTOS} photos. Add the rest next.`);
+    } catch (error) {
+      console.error(error);
+      if (state.modal !== scan) return;
+      resetModals(previous);
+      render();
+      toast(error.message || 'Photo reading failed. Try again.');
+    }
+  }
+
+  async function savePantryRows(rows, message) {
+    // Two edited names can end up as the same grocery. The last one wins.
+    const unique = new Map(rows.filter(r => r.name).map(r => [r.id || window.MealzPantry.canonical(r.name), r]));
+    await store.savePantry([...unique.values()]);
+    await reloadData();
+    resetModals();
+    render();
+    toast(message(unique.size));
+  }
+
+  async function savePantryReview() {
+    const { items, photoType } = state.modal;
+    const picked = items.filter(i => i.include && String(i.name).trim());
+    if (!picked.length) { toast('Nothing is checked'); return; }
+    await savePantryRows(picked.map(i => pantryChange(i, photoType).row), n => `Saved ${n} ${n === 1 ? 'item' : 'items'} to your pantry`);
+  }
+
+  async function savePantryItem() {
+    const { draft } = state.modal;
+    const clean = window.MealzPantry.cleanItem(draft);
+    if (!clean.name) return;
+    const match = pantryMatch(clean.name);
+    if (match && match.id !== draft.id) {
+      toast(`${titleCase(match.name)} is already in your pantry`);
+      if (!draft.id) { state.modal = { type: 'pantryItem', touched: true, draft: { ...match } }; render(); }
+      return;
+    }
+    await savePantryRows([{ ...clean, ...(draft.id ? { id: draft.id } : {}) }], () => (draft.id ? 'Pantry updated' : `${titleCase(clean.name)} added`));
+  }
+
+  async function updatePantryRow(id, changes) {
+    const index = state.pantry.findIndex(p => p.id === id);
+    if (index < 0) return;
+    const before = state.pantry[index];
+    const next = { ...before, ...changes };
+    state.pantry[index] = next;
+    render();
+    try { await store.savePantry([next]); }
+    catch (error) {
+      const at = state.pantry.findIndex(p => p.id === id);
+      if (at >= 0) state.pantry[at] = before;
+      render();
+      throw error;
+    }
+  }
+
+  // Works out, for each generated item on a week's list, what the pantry covers.
+  // Food needed by dinners before that week is set aside first.
+  function pantryCoverage(start, items) {
+    const out = new Map();
+    if (!state.pantryTracked || !state.pantry.length) return out;
+    const P = window.MealzPantry;
+    const today = dateKey(new Date());
+    const reserved = new Map();
+    groceryItemsForNights(state.meals.filter(m => m.type === 'meal' && m.recipe_id && m.meal_date >= today && m.meal_date < start))
+      .forEach(item => { if (item.measure) reserved.set(P.canonical(item.name), window.MealzUnits.combineMeasures(reserved.get(P.canonical(item.name)), item.measure)); });
+    items.filter(i => !i.manual).forEach(item => {
+      // Recipes that are not converted yet only have text such as "2 lb". Read the simple ones.
+      const measure = item.measure || P.readAmount(item.amount, window.MealzUnits);
+      out.set(item.id, P.coverage({ name: item.name, measure, amount: item.amount, extras: item.measure ? amountExtras(item) : [] },
+        state.pantry, window.MealzUnits, state.prefs, reserved.get(P.canonical(item.name))));
+    });
+    return out;
+  }
+
+  // Tucked away only when the pantry covers it, it is not checked, and nobody asked for more.
+  function isTucked(item, cover) {
+    return !item.checked && !item.need_anyway && cover.get(item.id)?.status === 'covered';
+  }
+
+  function pantryNote(item, cover) {
+    const c = cover.get(item.id);
+    if (!c || item.checked) return '';
+    if (c.status === 'covered') return item.need_anyway ? `<button type="button" class="link-btn" data-action="grocery-have" data-id="${item.id}">Buying more. Undo</button>` : '';
+    if (c.status === 'partial') return `<span class="pantry-note">${escapeHtml(c.have)} of ${escapeHtml(groceryAmount(item))}</span>`;
+    if (c.status === 'check') return `<span class="pantry-note">${escapeHtml(c.have)}. Is it enough?</span>`;
+    if (c.status === 'low') return '<span class="pantry-note">Running low at home</span>';
+    return c.have ? `<span class="pantry-note">${escapeHtml(c.have)}</span>` : '';
+  }
+
+  function renderAlreadyHave(items, cover) {
+    if (!items.length) return '';
+    const open = state.showHave;
+    return `<section class="panel have-panel">
+      <button type="button" class="have-head" data-action="toggle-have" aria-expanded="${open}"><span><strong>Already Have</strong><small>${items.length} ${items.length === 1 ? 'item' : 'items'} in your pantry</small></span><span>${open ? '▴' : '▾'}</span></button>
+      ${open ? items.map(item => `<div class="pantry-row"><div class="pantry-name"><strong>${escapeHtml(item.name)}</strong><span>${escapeHtml([groceryAmount(item) && `Need ${groceryAmount(item)}`, cover.get(item.id).have].filter(Boolean).join(' · '))}</span></div><button type="button" class="btn btn-outline btn-small" data-action="grocery-need" data-id="${item.id}">Buy Anyway</button></div>`).join('') : ''}
+    </section>`;
   }
 
   function renderMore() {
@@ -1416,6 +1804,10 @@
     if (state.modal.type === 'leftovers') return renderLeftoversSheet();
     if (state.modal.type === 'groceryUpdate') return renderGroceryUpdateSheet();
     if (state.modal.type === 'importRecipes') return renderImportRecipesSheet();
+    if (state.modal.type === 'pantryItem') return renderPantryItemSheet();
+    if (state.modal.type === 'pantryStaples') return renderPantryStaplesSheet();
+    if (state.modal.type === 'pantryScanning') return renderPantryScanning();
+    if (state.modal.type === 'pantryReview') return renderPantryReview();
     if (state.modal.type === 'recipeFilesPreview') return renderRecipeFilesPreview();
     if (state.modal.type === 'recipeDetail') return renderRecipeDetailModal();
     if (state.modal.type === 'addRecipe') return renderAddRecipeModal();
@@ -1875,6 +2267,49 @@
       if (action === 'select-plan-recipe') { if (state.modal?.type === 'recommendWeek') { state.modal = { type: 'chooseDay', recipeId: button.dataset.recipeId }; render(); } else { await selectPlanRecipe(button.dataset.recipeId, button.dataset.leftover === 'true'); } return; }
       if (action === 'import-recipekeeper-confirm') { await importRecipeKeeperConfirmed(); return; }
       if (action === 'add-recipe') { state.modal = { type: 'addRecipe' }; render(); return; }
+      if (action === 'pantry-add') { resetModals({ type: 'pantryItem', touched: false, draft: { name: '', category: 'Pantry', kind: 'count', level: 'have', qty: 1, unit: '' } }); render(); document.getElementById('pantry-item-name')?.focus(); return; }
+      if (action === 'pantry-edit') { const row = state.pantry.find(p => p.id === button.dataset.id); if (row) { resetModals({ type: 'pantryItem', touched: true, draft: { ...row } }); render(); } return; }
+      if (action === 'pantry-draft-kind') { Object.assign(state.modal, { touched: true }); state.modal.draft.kind = button.dataset.kind; document.getElementById('pantry-amount').innerHTML = pantryItemAmountInner(); return; }
+      if (action === 'pantry-draft-level') { state.modal.draft.level = button.dataset.level; document.getElementById('pantry-amount').innerHTML = pantryItemAmountInner(); return; }
+      if (action === 'pantry-delete') { const { draft } = state.modal; if (!confirm(`Remove ${draft.name} from your pantry?`)) return; await store.deletePantry(draft.id); await reloadData(); resetModals(); render(); toast('Removed'); return; }
+      if (action === 'pantry-level') { await updatePantryRow(button.dataset.id, { level: button.dataset.level }); return; }
+      if (action === 'pantry-step') {
+        const row = state.pantry.find(p => p.id === button.dataset.id);
+        const size = row?.unit === 'lb' ? 0.5 : 1;
+        if (row) await updatePantryRow(row.id, { qty: Math.max(0, Math.round(((Number(row.qty) || 0) + Number(button.dataset.step) * size) * 100) / 100) });
+        return;
+      }
+      if (action === 'pantry-staples') { resetModals({ type: 'pantryStaples', picked: [] }); render(); return; }
+      if (action === 'pantry-staple') {
+        const { name } = button.dataset;
+        const { picked } = state.modal;
+        state.modal.picked = picked.includes(name) ? picked.filter(n => n !== name) : [...picked, name];
+        const sheet = document.querySelector('.modal'); const top = sheet?.scrollTop || 0;
+        renderNow(); const again = document.querySelector('.modal'); if (again) again.scrollTop = top;
+        return;
+      }
+      if (action === 'pantry-staples-save') {
+        const picked = new Set(state.modal.picked);
+        const rows = window.MealzPantry.STAPLES.flatMap(([, category, names]) => names.filter(n => picked.has(n)).map(name => ({ name: name.toLowerCase(), category, kind: 'level', level: 'have', qty: null, unit: '' })));
+        await savePantryRows(rows, n => `Added ${n} ${n === 1 ? 'staple' : 'staples'}`); return;
+      }
+      if (action === 'scan-include' || action === 'scan-level') {
+        const item = state.modal.items[Number(button.dataset.index)];
+        if (action === 'scan-include') item.include = button.checked; else { item.level = button.dataset.level; item.unsure = false; }
+        const top = document.querySelector('.modal')?.scrollTop || 0;
+        renderNow(); const again = document.querySelector('.modal'); if (again) again.scrollTop = top;
+        return;
+      }
+      if (action === 'scan-save') { await savePantryReview(); return; }
+      if (action === 'toggle-have') { state.showHave = !state.showHave; render(); return; }
+      if (action === 'grocery-need' || action === 'grocery-have') {
+        const item = state.groceries.find(g => g.id === button.dataset.id);
+        if (!item) return;
+        item.need_anyway = action === 'grocery-need';
+        render();
+        await store.saveGrocery({ ...item });
+        return;
+      }
       if (action === 'import-recipes') { resetModals({ type: 'importRecipes' }); render(); return; }
       if (action === 'import-files-confirm') { await importRecipeFilesConfirmed(); return; }
       if (action === 'manual-recipe') { state.modal = { type: 'addRecipe', mode: 'manual' }; render(); return; }
@@ -1933,6 +2368,39 @@
       const picks = planPickList();
       if (head) head.textContent = `${picks.length} ${picks.length === 1 ? 'recipe' : 'recipes'}`;
       list.innerHTML = pickListInner(picks, state.modal?.mode || 'suggested');
+      return;
+    }
+    if (event.target.id === 'pantry-search') {
+      state.pantrySearch = event.target.value;
+      const list = document.querySelector('.pantry-list');
+      if (list) list.innerHTML = pantryListInner();
+      return;
+    }
+    if (event.target.dataset.draft && state.modal?.type === 'pantryItem') {
+      const { modal } = state;
+      const field = event.target.dataset.draft;
+      modal.draft[field] = event.target.value;
+      if (field === 'category') modal.categoryTouched = true;
+      if (field === 'name' && !modal.draft.id) {
+        // Guess how to track it and where it lives until the person picks.
+        if (!modal.touched) {
+          const kind = window.MealzPantry.guessKind(event.target.value);
+          if (kind !== modal.draft.kind) { modal.draft.kind = kind; document.getElementById('pantry-amount').innerHTML = pantryItemAmountInner(); }
+        }
+        if (!modal.categoryTouched) {
+          modal.draft.category = window.MealzMarkdown.guessCategory(event.target.value);
+          document.getElementById('pantry-item-category').value = modal.draft.category;
+        }
+      }
+      return;
+    }
+    if (event.target.dataset.scan && state.modal?.type === 'pantryReview') {
+      const index = Number(event.target.dataset.index);
+      const item = state.modal.items[index];
+      item[event.target.dataset.scan] = event.target.value;
+      item.unsure = false;
+      const note = document.querySelector(`[data-note="${index}"]`);
+      if (note) note.textContent = pantryChange(item, state.modal.photoType).note;
       return;
     }
     if (event.target.id === 'recipe-paste' && state.modal) {
@@ -2021,6 +2489,12 @@
   }
 
   async function handleChange(event) {
+    if (event.target.id === 'pantry-photos' || event.target.id === 'pantry-photos-more') {
+      const files = [...(event.target.files || [])];
+      event.target.value = '';
+      if (files.length) await scanPantryPhotos(files);
+      return;
+    }
     if (event.target.id === 'recipe-files') {
       const files = [...(event.target.files || [])];
       event.target.value = '';
@@ -2082,6 +2556,10 @@
       await reloadData(); render(); return;
     }
     if (event.target.id === 'recipe-import-form') { await importRecipeUrl(event.target); return; }
+    if (event.target.id === 'pantry-form') {
+      try { await savePantryItem(); } catch (error) { console.error(error); toast(error.message || 'Something went wrong'); }
+      return;
+    }
     if (event.target.id === 'recipe-paste-form') {
       const text = String(new FormData(event.target).get('text') || '');
       if (!text.trim()) { toast('Paste a recipe first'); return; }
@@ -2402,8 +2880,11 @@
   // Leftovers Nights buy nothing. Amounts are added up with unit conversion.
   // Pass onlyDates (a Set of date keys) to get the items for just those cook nights.
   function groceryItemsForWeek(start, onlyDates = null) {
+    return groceryItemsForNights(cookNightsForWeek(start).filter(m => !onlyDates || onlyDates.has(m.meal_date)));
+  }
+
+  function groceryItemsForNights(cookNights) {
     const U = window.MealzUnits;
-    const cookNights = cookNightsForWeek(start).filter(m => !onlyDates || onlyDates.has(m.meal_date));
     const map = new Map();
     const entryFor = (name, category) => {
       const key = name.toLowerCase();
@@ -2607,7 +3088,9 @@
   async function buildGroceryListForWeek(start, { track = true } = {}) {
     const existing = state.groceries.filter(g => g.week_start === start);
     const checkedByName = new Map(existing.map(i => [String(i.name).toLowerCase(), i.checked]));
+    const anyway = new Set(existing.filter(i => i.need_anyway).map(i => String(i.name).toLowerCase()));
     const generated = groceryItemsForWeek(start).map(item => ({
+      ...(state.pantryTracked ? { need_anyway: anyway.has(item.name.toLowerCase()) } : {}),
       week_start: start,
       name: item.name,
       amount: item.amount,
@@ -2643,7 +3126,7 @@
   async function rateRecipe(rating) {
     const recipe = recipeById(state.cook.recipeId);
     if (recipe) await store.saveRecipe({ ...recipe, rating, is_new: false });
-    await reloadData(); state.cook = null; render(); toast('Saved — recommendations will learn from that');
+    await reloadData(); state.cook = null; render(); toast('Saved. Suggestions will learn from that');
   }
 
   function toast(message) {

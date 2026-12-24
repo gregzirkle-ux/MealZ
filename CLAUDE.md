@@ -21,10 +21,10 @@ Read this first. It carries everything decided in the planning chat (Nov 7, 2026
 
 ## Stack and deploy
 
-* Plain HTML, CSS and JavaScript. No framework, no build step. `index.html` loads `supabase-js` and JSZip from jsDelivr, then `config.js`, `lib/recipekeeper-client.js`, `lib/markdown-recipe.js`, `lib/units.js`, `app.js`.
+* Plain HTML, CSS and JavaScript. No framework, no build step. `index.html` loads `supabase-js` and JSZip from jsDelivr, then `config.js`, `lib/recipekeeper-client.js`, `lib/markdown-recipe.js`, `lib/units.js`, `lib/pantry.js`, `app.js`.
 * `app.js` is one IIFE (about 1,720 lines): state, LocalStore (demo mode), SupabaseStore, render functions, one click handler keyed on `data-action`.
 * Vercel project `meal-z` (team `team_pgOZRHnyRQJqKt1f7CoawFOn`, project `prj_wBWvzYOK9fH5AK03cpFoRSxGsVJe`). Production: https://meal-z.vercel.app. Pushing to `main` on github.com/gregzirkle-ux/MealZ deploys automatically.
-* Vercel functions live in `api/` (CommonJS, Node 24): `import-recipe.js` (website recipe import), `keep-alive.js` (daily ping).
+* Vercel functions live in `api/` (CommonJS, Node 24): `import-recipe.js` (website recipe import), `convert-ingredients.js` and `scan-pantry.js` (AI), `keep-alive.js` (daily ping).
 * Supabase project `qcezhjociexuinglumuk` on the free plan. `config.js` holds the URL and publishable key (public, protected by RLS). Never commit secret keys.
 * Secrets go in Vercel environment variables only, called only from `api/` functions: `ANTHROPIC_API_KEY` (Phase 2), `USDA_API_KEY` (Phase 4). Greg is getting both.
 
@@ -62,6 +62,14 @@ Read this first. It carries everything decided in the planning chat (Nov 7, 2026
 * `lib/markdown-recipe.js` exposes `MealzMarkdown.parse(text, fileName)` and returns `[{ recipe, problems }]`. It runs in the browser with no AI call. The usual ingredient conversion runs after saving.
 * App: `renderImportRecipesSheet()`, `readRecipeFiles()`, `showImportedRecipes()`, `renderRecipeFilesPreview()`, `importRecipeFilesConfirmed()`. One recipe goes to the review form, several go to a list. The file picker has no `accept` on purpose, because iPhone can gray out `.md` files.
 * When writing a recipe for Greg to import, follow the Recipe format section in README.md.
+
+### 7.4.0: Pantry, photos and the smart grocery list (built Dec 24, 2026)
+* Greg's choices: photos plus smart grocery list first, I Made This next; a mix of counts and Have, Low or Out; covered items go in a folded Already Have section; Pantry is its own bottom tab.
+* SQL: `supabase-v7-4-pantry.sql` adds `pantry_items` and `grocery_items.need_anyway`, and repeats `grocery_builds` so one file covers both. Without it `state.pantryTracked` is false and nothing else changes.
+* `lib/pantry.js` (`MealzPantry`): `canonical(name)` decides if two groceries are the same, `guessKind`, `cleanItem`, `coverage(need, pantry, units, prefs, reserved)`. It is strict on purpose: when unsure, the item stays on the list.
+* `api/scan-pantry.js`: up to 5 JPEG photos in, a list of groceries out, nothing stored. It uses `verifyMember` from `api/convert-ingredients.js`. The app sends recipe ingredient names so the AI uses matching names.
+* Coverage is worked out when the Grocery tab draws. It is never saved on grocery rows.
+* Next: I Made This takes ingredients out, and putting away checked groceries adds them. Ship those two together, or the pantry drifts.
 
 ## Current data shapes
 
